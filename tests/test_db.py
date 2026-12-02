@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from jobfinder import db, simplify
+from jobfinder.models import Posting
 from jobfinder.simplify import Download, NotModified, parse_chunk
 
 FIXTURE = (Path(__file__).parent / "fixtures" / "simplify_tail.json.part").read_bytes()
@@ -111,6 +112,38 @@ def test_count_known_and_has_source() -> None:
     assert db.count_known(urls) == 3
     assert db.count_known(["https://example.com/not-a-job"]) == 0
     assert db.count_known([]) == 0
+
+
+def _posting(url: str, posted: datetime) -> Posting:
+    return Posting(source="simplify", company="Co", title="Dev", normalized_url=url, date_posted=posted)
+
+
+def test_to_process_picks_recent_unsent_under_three_attempts() -> None:
+    now = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc)
+    db.save_new([
+        _posting("https://a/new", now - timedelta(days=1)),
+        _posting("https://a/older", now - timedelta(days=6)),
+        _posting("https://a/too-old", now - timedelta(days=8)),
+        _posting("https://a/sent", now - timedelta(days=1)),
+        _posting("https://a/given-up", now - timedelta(days=1)),
+        _posting("https://a/two-tries", now - timedelta(days=1)),
+    ])
+    conn = db._db()
+    conn.execute("UPDATE postings SET sent_to_discord_at = '2026-12-02 10:00' WHERE normalized_url = 'https://a/sent'")
+    conn.execute("UPDATE postings SET attempts = 3 WHERE normalized_url = 'https://a/given-up'")
+    conn.execute("UPDATE postings SET attempts = 2 WHERE normalized_url = 'https://a/two-tries'")
+
+    got = db.to_process(now)
+    # Oldest first; too old, sent and given-up are left out.
+    assert [p.normalized_url for p in got] == ["https://a/older", "https://a/new", "https://a/two-tries"]
+
+
+def test_to_process_gives_back_the_saved_posting() -> None:
+    now = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc)
+    p = POSTINGS[-1]
+    p = Posting(**{**p.__dict__, "category": None, "date_posted": now - timedelta(hours=3)})
+    db.save_new([p])
+    assert db.to_process(now) == [p]  # same fields, date back in UTC; category isn't stored
 
 
 def test_etag_round_trip() -> None:

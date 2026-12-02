@@ -169,20 +169,35 @@ Checked Nov 30, 2026 against older versions of the file: every new posting over 
 
 Files: `describe.py`, `db.py` (`to_process()`).
 
-**Task:** Write `describe.fetch(posting)`, which gets a posting's description text using `trafilatura` (a Python library that downloads a page and pulls out the main text, without running JavaScript) and returns the text and the `fetch_method` (plain, playwright or failed). The text isn't stored: it's passed straight to scoring (Step 4), one posting at a time. Only `fetch_method` is saved, once the posting is sent (Step 7 wires it up). Do it in three parts.
+**Task:** Write `describe.fetch(posting)`, which gets one posting's description text and returns it with the `fetch_method` (`plain`, `playwright` or `failed`). The text isn't stored: it's passed straight to scoring (Step 4), one posting at a time. Only `fetch_method` is saved, once the posting is sent (Step 7 wires it up). Do it in three parts.
 
-**3a. Fetch test, no DB.** Add `jobfinder fetch-test urls.txt`. For each URL, print the text length, the first ~300 characters and whether it's too short (would need the browser). Save the raw HTML and extracted text to `data/fetch-test/`, and print a summary table (URL, site type, length, long enough or too short). Use 10–15 URLs covering Workday (RBC), Greenhouse, Lever, Ashby, iCIMS and a company-built page like jobs.rbc.com.
+**Which page.** Simplify sometimes links to the application form instead of the posting. `posting_page_url()` fetches the posting page instead, for sites where it's the same link minus the last part: Lever (`/apply`), Ashby (`/application?embed=true`), Workable (`/apply`). It only changes what's downloaded; `normalized_url` in the DB stays as it was.
 
-**3b. Run it on real postings.** Add `db.to_process()`, which returns the postings with `date_posted` in the last 7 days, not sent yet, and `attempts` under 3. Run the same fetch on them and log the result (nothing saved yet). Use a timeout, a polite delay between requests, and a real User-Agent. If the text is empty or under about 300 characters (usually a page built with JavaScript), 3c retries it with Playwright.
+**Reading a page, best first** (`read_description()`, the same for a plain download and a rendered page):
 
-**3c. Playwright fallback.** When trafilatura returns empty text or under about 300 characters, load the URL in headless Chromium with Playwright, wait for the main content to appear, then run trafilatura on the rendered HTML. Only the fallback uses the browser. If Playwright also fails, `fetch_method` is `failed`, and the posting is still scored with whatever text there is (title, company and location at least).
+1. **JSON-LD.** Many job pages include a hidden `JobPosting` block of structured data for Google Jobs. Its `description` field is the company's own description (HTML, turned into plain text). Enough at **300** characters.
+2. **trafilatura** (a Python library that pulls the main text out of a page). Enough at **1,000** characters: its wrong guesses (banners, a CAPTCHA page, part of the page) were all under ~800 in testing, real descriptions 2,000+. Text that's a JSON blob counts as none.
+
+**3a. Fetch test, no DB.** Add `jobfinder fetch-test urls.txt` (and `--no-browser`). For each URL, print the length, where the text came from (JSON-LD or trafilatura), the first ~300 characters and the time taken. Save the raw HTML and text to `data/fetch-test/`, and print a summary table. Use URLs covering Workday (RBC), Greenhouse, Lever, Ashby, iCIMS, Oracle, Workable and company-built pages like jobs.rbc.com.
+
+**3b. Run it on real postings.** Add `db.to_process()`, which returns the postings with `date_posted` in the last 7 days, not sent yet, and `attempts` under 3, oldest first. `fetch-test --from-db N` runs the same fetch on them (nothing saved). Use a timeout, at least 3 s between page requests, and a Chrome User-Agent for job pages (job sites often block anything else; GitHub keeps the honest bot one).
+
+**3c. Playwright fallback.** When neither way gives enough text from the plain download (usually a page built with JavaScript), load the page in headless Chromium with Playwright and read the rendered page the same two ways. Skipped for a 404/410.
+
+- One browser and one session for the whole run, started only when first needed, closed with `describe.close()` at the end. Keeping the session keeps cookies, so a passed bot check carries over to the next page from that site.
+- Hosts in `NO_PLAIN_HOSTS` skip the plain download and go straight to the browser (Workday: its plain download always gets a Cloudflare bot check or an empty page).
+- Hosts in `DESCRIPTION_SELECTORS` name the element that holds the description; the browser stops waiting as soon as it appears (Workday). Other sites wait until the page goes quiet, at most 15 s.
+- Bot checks are never disguised around. iCIMS on `*.icims.com` shows a CAPTCHA to automated browsers (about 5% of postings); those end as `failed`.
+- If neither way is enough even with the browser, `fetch_method` is `failed`, and the posting is still scored with the longest text found (title, company and location at least). Page problems never raise; only bugs, or a browser that can't start, do.
+
+Measured Dec 2, 2026 on 20 real postings: 12 plain, 8 browser, 0 failed; the text came from JSON-LD for 18. Workday takes about 3 s per posting in the browser.
 
 **Done when:**
 
-- [ ] The fetch test runs on the URL list and writes nothing to the DB.
-- [ ] You know roughly what share of URLs trafilatura alone can't read.
-- [ ] Rerunning the fetch test with the Playwright fallback shows the Workday URLs now return full text.
-- [ ] 3b runs on 20 new postings without crashing, and the log shows a count per method.
+- [x] The fetch test runs on the URL list and writes nothing to the DB.
+- [x] You know roughly what share of URLs trafilatura alone can't read (about 2 in 3 before JSON-LD; about 2 in 5 need the browser with it).
+- [x] Rerunning the fetch test with the Playwright fallback shows the Workday URLs now return full text.
+- [x] 3b runs on 20 new postings without crashing, and the log shows a count per method.
 
 ### Step 4: LLM scoring
 

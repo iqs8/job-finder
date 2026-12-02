@@ -11,7 +11,7 @@ in between saves neither, and the next run simply downloads again.
 
 import logging
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from jobfinder.models import Posting
@@ -137,6 +137,44 @@ def save_new(postings: list[Posting]) -> list[Posting]:
     _commit()
     log.info("saved %d new of %d postings%s", len(new), len(postings), " (dry run, not committed)" if _dry_run else "")
     return new
+
+
+MAX_AGE_DAYS = 7  # only postings this new get processed
+MAX_ATTEMPTS = 3  # failures caused by the posting itself before it's skipped for good
+
+
+def _parse_date(text: str | None) -> datetime | None:
+    return datetime.strptime(text, DATE_FORMAT).replace(tzinfo=UTC) if text else None
+
+
+def to_process(now: datetime | None = None) -> list[Posting]:
+    """The postings the pipeline still has to handle, oldest first: date_posted in the
+    last MAX_AGE_DAYS days, not sent to Discord yet, and attempts under MAX_ATTEMPTS.
+
+    Oldest first, so a posting near the end of its 7 days isn't left waiting behind
+    newer ones. A posting with no date_posted is never processed.
+    """
+    since = _date_text((now or datetime.now(UTC)) - timedelta(days=MAX_AGE_DAYS))
+    rows = _db().execute(
+        """
+        SELECT source, company, title, normalized_url, location, date_posted
+        FROM postings
+        WHERE date_posted >= ? AND sent_to_discord_at IS NULL AND attempts < ?
+        ORDER BY date_posted, id
+        """,
+        (since, MAX_ATTEMPTS),
+    ).fetchall()
+    return [
+        Posting(
+            source=source,
+            company=company,
+            title=title,
+            normalized_url=url,
+            location=location,
+            date_posted=_parse_date(date_posted),
+        )
+        for source, company, title, url, location, date_posted in rows
+    ]
 
 
 def has_source(source: str) -> bool:
