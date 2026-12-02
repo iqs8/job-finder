@@ -1,0 +1,158 @@
+"""Collector for Simplify's listings.json."""
+
+import json
+import logging
+import re
+import urllib.request
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import urlsplit, urlunsplit
+
+from jobfinder.models import Posting
+
+log = logging.getLogger(__name__)
+
+URL = "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/dev/.github/scripts/listings.json"
+SOURCE = "simplify"
+
+CHUNK_BYTES = 300_000  # ~400 postings, about a week of additions
+RETRY_CHUNK_BYTES = 1_000_000  # used if the first chunk fails to parse
+TIMEOUT_SECONDS = 30
+USER_AGENT = "jobfinder/0.1 (personal new-grad job alert script; python-urllib)"
+
+# Simplify's category labels to drop, e.g. {"Quant"}. Seen values:
+# "Software", "AI/ML/Data", "Hardware", "Product", "Quant".
+SKIP_CATEGORIES: set[str] = set()
+
+# Query params that only track where a click came from. Everything else is kept,
+# because some sites put the job ID in a param (gh_jid, opportunityId, ShowJob...).
+TRACKING_PARAMS = {"ref", "gh_src", "source"}
+
+# Between two postings in the file: "}" then "," then "{", with any whitespace.
+_SEPARATOR = re.compile(rb"\}\s*,\s*\{")
+
+
+# ---------- URL normalizing ----------
+
+
+def normalize_url(url: str) -> str:
+    """Return one canonical form of a job link, so the same job matches across sources.
+
+    Lowercases the scheme and host (paths can be case-sensitive, so not the path),
+    drops tracking params (utm_*, ref, gh_src, source), keeps every other param
+    exactly as written, and strips the trailing slash.
+    """
+    parts = urlsplit(url.strip())
+    kept = [
+        pair
+        for pair in parts.query.split("&")
+        if pair and not _is_tracking(pair.split("=", 1)[0])
+    ]
+    path = parts.path.rstrip("/")
+    return urlunsplit(
+        (parts.scheme.lower(), parts.netloc.lower(), path, "&".join(kept), parts.fragment)
+    )
+
+
+def _is_tracking(key: str) -> bool:
+    key = key.lower()
+    return key.startswith("utm_") or key in TRACKING_PARAMS
+
+
+# ---------- Downloading ----------
+
+
+def _request(method: str, headers: dict[str, str] | None = None) -> urllib.request.Request:
+    return urllib.request.Request(
+        URL, method=method, headers={"User-Agent": USER_AGENT, **(headers or {})}
+    )
+
+
+def _file_size() -> int:
+    with urllib.request.urlopen(_request("HEAD"), timeout=TIMEOUT_SECONDS) as resp:
+        return int(resp.headers["Content-Length"])
+
+
+def _download_tail(size: int, n_bytes: int) -> bytes:
+    """Download the last n_bytes of the file with a Range request."""
+    start = max(size - n_bytes, 0)
+    req = _request("GET", {"Range": f"bytes={start}-{size - 1}"})
+    with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
+        # 206 = the server honored the range. Anything else would be the whole
+        # file, so close without reading the body.
+        if resp.status != 206:
+            raise RuntimeError(f"expected 206 Partial Content, got {resp.status}")
+        return resp.read()
+
+
+# ---------- Parsing ----------
+
+
+def parse_chunk(chunk: bytes) -> list[dict[str, Any]]:
+    """Turn the tail of listings.json into a list of complete postings.
+
+    The first posting in the chunk is cut off, so drop everything before the first
+    separator between postings and put "[" in front. This works on raw bytes, so a
+    multi-byte character cut in half at the start is discarded, never decoded.
+    Raises ValueError if the chunk can't be parsed.
+    """
+    if chunk.lstrip().startswith(b"["):  # the chunk is the whole file
+        return json.loads(chunk)
+    match = _SEPARATOR.search(chunk)
+    if match is None:
+        raise ValueError("no separator between postings found in chunk")
+    # match.end() - 1 is the "{" that starts the first complete posting.
+    return json.loads(b"[" + chunk[match.end() - 1 :])
+
+
+def fetch_raw(chunk_bytes: int = CHUNK_BYTES) -> list[dict[str, Any]]:
+    """Download and parse the newest postings, as Simplify's own dicts.
+
+    If the chunk doesn't parse, retry once with a bigger one.
+    """
+    size = _file_size()
+    log.info("listings.json is %d bytes; downloading the last %d", size, chunk_bytes)
+    try:
+        return parse_chunk(_download_tail(size, chunk_bytes))
+    except ValueError as err:  # json.JSONDecodeError is a ValueError
+        bigger = max(RETRY_CHUNK_BYTES, chunk_bytes * 2)
+        log.warning("chunk of %d bytes didn't parse (%s); retrying with %d", chunk_bytes, err, bigger)
+        return parse_chunk(_download_tail(size, bigger))
+
+
+# ---------- Turning dicts into Postings ----------
+
+
+def is_open(raw: dict[str, Any]) -> bool:
+    """Simplify marks closed postings active=false and hidden ones is_visible=false."""
+    return bool(raw.get("active")) and bool(raw.get("is_visible", True))
+
+
+def to_posting(raw: dict[str, Any]) -> Posting | None:
+    """Convert one Simplify entry, or return None if it should be skipped."""
+    if not is_open(raw) or raw.get("category") in SKIP_CATEGORIES:
+        return None
+    try:
+        company, title, url = raw["company_name"], raw["title"], raw["url"]
+    except KeyError as err:
+        log.warning("skipping Simplify entry %s: missing %s", raw.get("id"), err)
+        return None
+    posted = raw.get("date_posted")
+    return Posting(
+        source=SOURCE,
+        company=company,
+        title=title,
+        normalized_url=normalize_url(url),
+        location="; ".join(raw.get("locations") or []) or None,
+        date_posted=datetime.fromtimestamp(posted, UTC) if posted else None,
+        category=raw.get("category"),
+    )
+
+
+def to_postings(raws: list[dict[str, Any]]) -> list[Posting]:
+    return [p for p in map(to_posting, raws) if p is not None]
+
+
+def fetch() -> list[Posting]:
+    """The collector: newest open postings from Simplify, as Postings."""
+    return to_postings(fetch_raw())

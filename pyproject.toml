@@ -1,0 +1,16 @@
+[project]
+name = "jobfinder"
+version = "0.1.0"
+description = "Finds new-grad software jobs, scores them against my resume with an LLM, and posts them to Discord."
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+jobfinder = "jobfinder.__main__:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
