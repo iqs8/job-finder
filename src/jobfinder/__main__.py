@@ -5,12 +5,12 @@ import logging
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
-from jobfinder import simplify
+from jobfinder import db, simplify
 
 
 def simplify_test(chunk_bytes: int) -> None:
     """Download the newest Simplify postings and print a summary. Writes nothing."""
-    raws = simplify.fetch_raw(chunk_bytes)
+    raws = simplify.fetch_raw(chunk_bytes).raws
     postings = simplify.to_postings(raws)
     n_open = sum(simplify.is_open(r) for r in raws)
 
@@ -38,6 +38,23 @@ def simplify_test(chunk_bytes: int) -> None:
         print(f"      {p.normalized_url}")
 
 
+def collect(dry_run: bool, use_etag: bool, chunk_bytes: int) -> None:
+    """Download the newest Simplify postings and save the new ones to the DB."""
+    db.open_db(dry_run=dry_run)
+    try:
+        postings = simplify.fetch(chunk_bytes, use_etag)
+        new = db.save_new(postings)
+    finally:
+        db.close()
+
+    print(f"\n{'DRY RUN, nothing saved. ' if dry_run else ''}Open postings collected: {len(postings)}, new: {len(new)}")
+    for p in new[-10:]:
+        when = p.date_posted.strftime("%Y-%m-%d") if p.date_posted else "?"
+        print(f"  {when}  {p.company} – {p.title}")
+    if len(new) > 10:
+        print(f"  (and {len(new) - 10} more; newest 10 shown)")
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(
@@ -56,9 +73,25 @@ def main() -> None:
         help=f"how many bytes to download from the end of the file (default {simplify.CHUNK_BYTES})",
     )
 
+    co = commands.add_parser("collect", help="download new Simplify postings and save them to the DB")
+    co.add_argument("--dry-run", action="store_true", help="do everything but save nothing to the DB")
+    co.add_argument(
+        "--ignore-etag",
+        action="store_true",
+        help="download even if the file hasn't changed (for testing)",
+    )
+    co.add_argument(
+        "--chunk-bytes",
+        type=int,
+        default=simplify.CHUNK_BYTES,
+        help=f"how many bytes to download from the end of the file (default {simplify.CHUNK_BYTES})",
+    )
+
     args = parser.parse_args()
     if args.command == "simplify-test":
         simplify_test(args.chunk_bytes)
+    elif args.command == "collect":
+        collect(args.dry_run, not args.ignore_etag, args.chunk_bytes)
     else:
         parser.print_help()
 

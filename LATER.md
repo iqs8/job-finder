@@ -55,7 +55,7 @@ These return descriptions directly, so they skip the description fetch. Add a he
 
 ## Health alerts
 
-**Task:** Building on the basic check in `PLAN.md` step 8, record each collector's job count and errors on every run in a `collector_runs` table. Alert a separate Discord channel (its own webhook) if a collector errors, returns 0, or drops more than 70% below its 7-day average. Add a weekly summary post: jobs per source, number scored, number pinged, and LLM cost.
+**Task:** Building on the basic check in `PLAN.md` Step 7, record each collector's job count and errors on every run in a `collector_runs` table. Alert a separate Discord channel (its own webhook) if a collector errors, returns 0, or drops more than 70% below its 7-day average. Add a weekly summary post: jobs per source, number scored, number pinged, and LLM cost.
 
 **Done when:**
 

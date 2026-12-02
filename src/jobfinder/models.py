@@ -1,7 +1,7 @@
 """The Posting dataclass every collector returns."""
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import datetime
 
 
 @dataclass(frozen=True)
@@ -16,5 +16,5 @@ class Posting:
     title: str
     normalized_url: str  # the link, already normalized; the dedupe key
     location: str | None = None  # several locations joined with "; "
-    date_posted: datetime | date | None = None  # UTC datetime, or a date if the source has no time
-    category: str | None = None  # the source's own category label, if it has one
+    date_posted: datetime | None = None  # always UTC; midnight if the source only gives a day
+    category: str | None = None  # the source's own label; collectors filter on it, the DB doesn't store it

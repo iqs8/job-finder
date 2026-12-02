@@ -3,11 +3,14 @@
 import json
 import logging
 import re
+import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from jobfinder import db
 from jobfinder.models import Posting
 
 log = logging.getLogger(__name__)
@@ -62,19 +65,37 @@ def _is_tracking(key: str) -> bool:
 # ---------- Downloading ----------
 
 
+class NotModified(Exception):
+    """GitHub answered 304: the file hasn't changed since the ETag we sent."""
+
+
+@dataclass
+class Download:
+    raws: list[dict[str, Any]]  # Simplify's own dicts, oldest first
+    etag: str | None  # fingerprint of the whole file, to send back next time
+    n_bytes: int  # size of the chunk downloaded
+
+
 def _request(method: str, headers: dict[str, str] | None = None) -> urllib.request.Request:
     return urllib.request.Request(
         URL, method=method, headers={"User-Agent": USER_AGENT, **(headers or {})}
     )
 
 
-def _file_size() -> int:
-    with urllib.request.urlopen(_request("HEAD"), timeout=TIMEOUT_SECONDS) as resp:
-        return int(resp.headers["Content-Length"])
+def _head(etag: str | None) -> tuple[int, str | None]:
+    """Ask for the file's size and ETag. Raises NotModified if it still matches etag."""
+    headers = {"If-None-Match": etag} if etag else {}
+    try:
+        with urllib.request.urlopen(_request("HEAD", headers), timeout=TIMEOUT_SECONDS) as resp:
+            return int(resp.headers["Content-Length"]), resp.headers.get("ETag")
+    except urllib.error.HTTPError as err:
+        if err.code == 304:
+            raise NotModified from None
+        raise
 
 
-def _download_tail(size: int, n_bytes: int) -> bytes:
-    """Download the last n_bytes of the file with a Range request."""
+def _download_tail(size: int, n_bytes: int) -> tuple[bytes, str | None]:
+    """Download the last n_bytes of the file with a Range request. Returns (bytes, ETag)."""
     start = max(size - n_bytes, 0)
     req = _request("GET", {"Range": f"bytes={start}-{size - 1}"})
     with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
@@ -82,7 +103,7 @@ def _download_tail(size: int, n_bytes: int) -> bytes:
         # file, so close without reading the body.
         if resp.status != 206:
             raise RuntimeError(f"expected 206 Partial Content, got {resp.status}")
-        return resp.read()
+        return resp.read(), resp.headers.get("ETag")
 
 
 # ---------- Parsing ----------
@@ -105,19 +126,31 @@ def parse_chunk(chunk: bytes) -> list[dict[str, Any]]:
     return json.loads(b"[" + chunk[match.end() - 1 :])
 
 
-def fetch_raw(chunk_bytes: int = CHUNK_BYTES) -> list[dict[str, Any]]:
+def _download(chunk_bytes: int, etag: str | None) -> Download:
+    size, head_etag = _head(etag)
+    log.info("listings.json is %d bytes; downloading the last %d", size, chunk_bytes)
+    chunk, chunk_etag = _download_tail(size, chunk_bytes)
+    # Prefer the ETag that came with the chunk: it matches the bytes we actually got.
+    return Download(parse_chunk(chunk), chunk_etag or head_etag, len(chunk))
+
+
+def fetch_raw(chunk_bytes: int = CHUNK_BYTES, etag: str | None = None) -> Download:
     """Download and parse the newest postings, as Simplify's own dicts.
 
-    If the chunk doesn't parse, retry once with a bigger one.
+    Raises NotModified if etag still matches the file (0 bytes downloaded).
+    If the chunk doesn't parse, retry once with a bigger one, asking for the size
+    again in case the file changed in between.
     """
-    size = _file_size()
-    log.info("listings.json is %d bytes; downloading the last %d", size, chunk_bytes)
     try:
-        return parse_chunk(_download_tail(size, chunk_bytes))
+        return _download(chunk_bytes, etag)
     except ValueError as err:  # json.JSONDecodeError is a ValueError
-        bigger = max(RETRY_CHUNK_BYTES, chunk_bytes * 2)
+        bigger = _bigger(chunk_bytes)
         log.warning("chunk of %d bytes didn't parse (%s); retrying with %d", chunk_bytes, err, bigger)
-        return parse_chunk(_download_tail(size, bigger))
+        return _download(bigger, None)
+
+
+def _bigger(chunk_bytes: int) -> int:
+    return max(RETRY_CHUNK_BYTES, chunk_bytes * 2)
 
 
 # ---------- Turning dicts into Postings ----------
@@ -153,6 +186,53 @@ def to_postings(raws: list[dict[str, Any]]) -> list[Posting]:
     return [p for p in map(to_posting, raws) if p is not None]
 
 
-def fetch() -> list[Posting]:
-    """The collector: newest open postings from Simplify, as Postings."""
-    return to_postings(fetch_raw())
+# ---------- The collector ----------
+
+
+def _overlaps(older_part: list[dict[str, Any]]) -> bool:
+    """Whether any entry in this older part of a chunk is already in the DB.
+
+    Callers pass only the older part, never the newest entries: Simplify sometimes
+    moves an old posting to the end of the file, and that one is already in the DB,
+    so checking the end could pass even when a bulk import pushed recent postings
+    out of the chunk. Closed entries are checked too, for more chances to match.
+    On Simplify's first run the DB has nothing to overlap with, so that counts as fine.
+    """
+    if not db.has_source(SOURCE):
+        return True
+    urls = [normalize_url(r["url"]) for r in older_part if r.get("url")]
+    return db.count_known(urls) > 0
+
+
+def fetch(chunk_bytes: int = CHUNK_BYTES, use_etag: bool = True) -> list[Posting]:
+    """The collector: newest open postings from Simplify, as Postings.
+
+    Needs the DB open (db.open_db). Returns [] if the file hasn't changed since the
+    last run. Stages the new ETag, which save_new() commits with the postings.
+    """
+    etag = db.get_etag(URL) if use_etag else None
+    try:
+        dl = fetch_raw(chunk_bytes, etag)
+    except NotModified:
+        log.info("listings.json unchanged (304): downloaded 0 bytes")
+        return []
+    log.info("downloaded %d bytes: %d entries in the chunk", dl.n_bytes, len(dl.raws))
+
+    # Check the oldest quarter: does the chunk reach back to what we already have?
+    if not _overlaps(dl.raws[: max(1, len(dl.raws) // 4)]):
+        bigger = _bigger(chunk_bytes)
+        log.warning(
+            "none of the oldest entries in the chunk is in the DB, so more was added than "
+            "the chunk holds; retrying with %d bytes", bigger,
+        )
+        n_small = len(dl.raws)
+        dl = fetch_raw(bigger)
+        log.info("downloaded %d bytes: %d entries in the chunk", dl.n_bytes, len(dl.raws))
+        # Check everything older than the first chunk. (Its oldest quarter would be
+        # 3-4 weeks old, older than anything a young DB holds.)
+        if not _overlaps(dl.raws[: max(1, len(dl.raws) - n_small)]):
+            log.warning("still no overlap with %d bytes; saving everything", bigger)
+
+    if dl.etag:
+        db.set_etag(URL, dl.etag)
+    return to_postings(dl.raws)

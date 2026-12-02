@@ -51,7 +51,7 @@ Files: `models.py`, `simplify.py`.
 
 - **Download only the bottom.** New postings are always added at the end of the file. Get the file size with a HEAD request, then download the last ~300 KB (about 400 postings, roughly a week of additions) with `Range: bytes=<size-300000>-<size-1>`. Keep the size as a named constant. A suffix range (`bytes=-N`) returns 501, and gzip doesn't apply to range requests. Never download the whole file.
 - **Clean the chunk into valid JSON.** The file is one big list: `[ {...}, {...} ]`. In the chunk, the last posting is complete and followed by the closing `]`, but the first posting is cut off. Drop everything up to the first separator between postings (a `},` followed by the next `{`), put `[` in front, and parse. Do this on the raw bytes, before decoding, so a multi-byte character cut in half at the start is thrown away with the rest. If parsing fails, retry with a bigger chunk.
-- **Turn each posting into a `Posting`** (the dataclass in `models.py`), the same shape every collector returns. Required: `source`, `company`, `title`, `normalized_url` (the URL, already normalized; it's the dedupe key). Optional: `location` (Simplify's list joined with `; `), `date_posted` (a UTC date and time, converted from Simplify's Unix time; sources that only give a day store a date), `category`. Skip postings Simplify marks closed (`active: false`) or hidden (`is_visible: false`), and categories listed in a `SKIP_CATEGORIES` constant in `simplify.py` (empty for now).
+- **Turn each posting into a `Posting`** (the dataclass in `models.py`), the same shape every collector returns. Required: `source`, `company`, `title`, `normalized_url` (the URL, already normalized; it's the dedupe key). Optional: `location` (Simplify's list joined with `; `), `date_posted` (always a UTC date and time, converted from Simplify's Unix time; sources that only give a day use midnight UTC), `category`. Skip postings Simplify marks closed (`active: false`) or hidden (`is_visible: false`), and categories listed in a `SKIP_CATEGORIES` constant in `simplify.py` (empty for now).
 - **Write `normalize_url()`**, which lowercases the host (not the path), drops known tracking params (`utm_*`, `ref`, `gh_src`, `source`), keeps every other param, and strips the trailing slash.
 
 Print a summary: postings in the chunk, how many are open, counts by category, how many were added out of `date_posted` order, and the newest few postings.
@@ -64,41 +64,100 @@ Print a summary: postings in the chunk, how many are open, counts by category, h
 
 ### Step 2: Database and dedupe
 
-Files: `db.py`.
+Files: `db.py`, `simplify.py`, `__main__.py`.
 
-**Task:** Add a SQLite database at `data/jobfinder.db` using Python's built-in `sqlite3`. Every run, `db.py` creates its tables only if they don't exist yet (`CREATE TABLE IF NOT EXISTS`): the first run sets them up, and later runs leave them alone.
+**Task:** Save postings to a SQLite database at `data/jobfinder.db` (Python's built-in `sqlite3`), so each run knows which postings are new, and only download when Simplify's file has actually changed.
 
-- **`postings` table:** one row per posting, with the `Posting` fields as columns, `normalized_url` UNIQUE, and `first_seen`. Step 3 adds description columns.
-- **`scores` table:** one row per (posting, user), filled in step 4.
-- **`save_new(postings)`** inserts postings that aren't in the DB yet and returns only those. New means "`normalized_url` not in the DB". Never use `date_posted` to decide what's new: it's the company's posting date, and Simplify sometimes finds postings months late. Anything about new or old (the 7-day rules, any future cleanup) uses `first_seen`, which the DB sets.
+**The tables.** `db.py` creates them with `CREATE TABLE IF NOT EXISTS`: the first run makes them, later runs leave them alone. Every column for Steps 3–6 is created now, so the table doesn't have to be rebuilt later. Step 2 only fills the collector's columns; the rest stay empty (NULL) until a posting has been processed and sent. The DB doesn't store descriptions or LLM answers: Steps 3–6 handle one posting at a time in memory (see `CLAUDE.md`), and Discord is the record. If a column still changes later, delete the DB once: free before Step 6; after it, the last week of postings gets re-sent to Discord.
 
-**Only fetch when something changed:**
+`postings`: one row per job.
 
-- **ETag check.** Save the ETag (a fingerprint of the file) in the DB after each download and send it back as `If-None-Match`. A `304 Not Modified` means nothing changed: stop the run there. The file updates about every 30 minutes, so about half of 15-minute runs stop here.
-- **Overlap check.** At least one posting in the chunk must already be in the DB. If none is, more was added than the chunk holds (a bulk import, or the laptop was off a long time). Retry once with a bigger chunk (about 1 MB, ~1,300 postings). If there's still no overlap, log a warning and carry on like a first run: save everything, but mark only postings from the last 7 days as needing a score.
-- **First run** (empty DB): save every posting in the chunk, but mark only those with `date_posted` in the last 7 days as needing a score. The rest count as already seen.
+| Column | Type | Filled by | What it holds |
+|---|---|---|---|
+| `id` | integer | DB | row number, counts up in the order rows were saved |
+| `normalized_url` | text, UNIQUE | Step 2 | the link, normalized: the dedupe key |
+| `source` | text | Step 2 | which collector found it, e.g. `simplify` |
+| `company` | text | Step 2 | |
+| `title` | text | Step 2 | |
+| `location` | text | Step 2 | free text, whatever the source gives (city, country…); several joined with `; ` |
+| `date_posted` | text | Step 2 | when the company posted it, UTC, always `YYYY-MM-DD HH:MM` (`00:00` if the source only gives a day) |
+| `fetch_method` | text | worked out in Step 3, saved when sent | `plain`, `playwright` or `failed`: shows how often the browser is needed |
+| `score` | integer | worked out in Step 4, saved when sent | 0–100, after the no-sponsorship penalty |
+| `experience_level` | text | worked out in Step 4, saved when sent | `intern`, `new grad` or `experienced` |
+| `sent_to_discord_at` | text | saved when sent (Step 6) | when it was posted to Discord, UTC. Empty = not sent yet |
+| `attempts` | integer, default 0 | Step 7, on a failure | how many runs failed on this posting because of the posting itself. At 3 it's skipped (see Step 7) |
+| `last_error` | text | Step 7, on a failure | the stage and what went wrong, e.g. `describe: page crashed`, `score: bad JSON twice`, `discord: 400 thread name too long` |
+
+Only the Step 2 columns are `Posting` fields. The rest are filled in by the pipeline, not the collector, so they're DB columns only.
+
+`etags`: its own table, separate from `postings`. One row per file a collector downloads; for now that's a single row, Simplify's `listings.json`. Each Phase 2 README repo adds a row.
+
+| Column | Type | What it holds |
+|---|---|---|
+| `url` | text, primary key | the file's address |
+| `etag` | text | the ETag GitHub sent with our last download of it |
+
+**Example flow of `jobfinder collect`:**
+
+1. **Open the DB.** Open `data/jobfinder.db`, creating the file and both tables if they don't exist yet.
+2. **Is there anything new? (ETag check.)** An ETag is a fingerprint of the whole file that GitHub sends with every reply, even one that only sends a piece. `simplify.py` reads the last one from the `etags` table (its row for `listings.json`; none on the first run) and sends it with the "how big is the file?" request (`If-None-Match`).
+   - File unchanged: GitHub replies `304 Not Modified` and sends nothing. Collecting stops here, 0 bytes downloaded. The file updates about every 30 minutes, so about half of 15-minute runs stop here.
+   - File changed (or no saved ETag): GitHub replies `200` with the file size and the new ETag. Go on.
+3. **Download the end of the file.** Simplify adds new postings at the end of `listings.json`, so download only its last 300 KB (`206 Partial Content`), then clean and parse it as in Step 1.
+4. **Overlap check.** At least one posting in the **oldest quarter** of the chunk (its start, about 110 entries in a 300 KB chunk) must already be in the DB. That answers "does the chunk reach back to what we already have?". Checking anywhere in the chunk isn't enough: Simplify sometimes moves an old posting to the end of the file (about 1 a day), and that posting is already in the DB, so after a bulk import it could make the check pass while recent postings in the gap get skipped silently. Closed entries are never saved, so some of the oldest quarter won't match, but about 85% of entries are open, which leaves plenty to match. Skipped on a source's first run, when the DB has nothing to overlap with.
+   - Overlap found: go on. This is the normal case.
+   - None found: more was added than the chunk holds (a bulk import, or the laptop was off a long time). Retry once with about 1 MB (~1,300 postings, 3–4 weeks of the file). This time check every entry older than the first chunk's (its oldest quarter would be 3–4 weeks old, older than anything a young DB holds). If there's still no overlap, log a warning and save everything. A retry saves every posting in the bigger chunk, so it also saves a few hundred older ones we never had; the 7-day rule keeps them from being scored.
+5. **Stage the new ETag** in `etags`, not saved yet.
+6. **Save.** `save_new(postings)` inserts the postings whose `normalized_url` isn't in the DB yet, then commits them and the new ETag together, so a crash saves neither and the next run just downloads again. It returns only the new postings, and the command prints how many.
+
+A 304 only skips collecting: in `run()` (Step 7) the processing loop still runs, to finish postings an earlier run didn't get to.
+
+**HTTP codes** (every reply starts with one):
+
+| Code | Meaning |
+|---|---|
+| 200 OK | here's what you asked for |
+| 206 Partial Content | here's the piece of the file you asked for |
+| 304 Not Modified | unchanged since the ETag you sent, so nothing sent |
+| 400 Bad Request | the request itself is invalid (e.g. a Discord thread name too long, an LLM prompt too long) |
+| 401 / 403 | not allowed: bad API key or webhook |
+| 404 Not Found | no file at that address |
+| 429 Too Many Requests | slow down |
+| 501 Not Implemented | the server can't do that kind of request (e.g. a suffix range) |
+| 5xx (500, 502, 503) | the server's side is broken |
+
+**Rules:**
+
+- **New means the link isn't in the DB**, never a date.
+- **One date: `date_posted`.** There's no `first_seen`. Steps 3–6 only process postings with `date_posted` in the last 7 days, because I only apply to jobs about a week old or newer. A posting Simplify adds more than a week late is skipped on purpose.
+- **First run** (empty DB): save every posting in the chunk. No special marking: the 7-day rule keeps old ones from being processed.
+- **Category** isn't stored. A collector can still skip categories (`SKIP_CATEGORIES`) before saving.
+- **Dates must have a timezone.** Saving a date with no timezone raises an error, instead of quietly treating it as the laptop's local time.
+
+**Command:** `jobfinder collect` runs the collector and `save_new`, then prints how many postings were collected and how many are new. `--dry-run` saves nothing (and doesn't create the DB file); `--ignore-etag` and `--chunk-bytes N` are for testing.
 
 Checked Nov 30, 2026 against older versions of the file: every new posting over 6 days (240 of 240) landed at the end. Old entries only get edited, deleted (508 in 6 days), or occasionally moved to the end (6 in 6 days), which dedupe already handles.
 
 **Done when:**
 
-- [ ] A second run right after the first reports 0 new.
-- [ ] Deleting one row and re-running reports exactly 1 new.
-- [ ] A run with the file unchanged gets a 304 and downloads 0 bytes.
+- [x] A second run right after the first reports 0 new.
+- [x] Deleting one row and re-running reports exactly 1 new.
+- [x] A run with the file unchanged gets a 304 and downloads 0 bytes.
 - [ ] A run after an update downloads only the bottom chunk, and the overlap check passes.
-- [ ] Forcing the overlap check to fail (for example, with a 5 KB chunk) retries with a bigger chunk.
+- [x] Forcing the overlap check to fail (delete the newest ~20 rows, then use a 5 KB chunk) retries with a bigger chunk. Expect a few hundred new, not 20: the 1 MB retry also saves older postings the 300 KB chunk never held. Delete the DB and run `collect` again afterwards to get back to normal.
+- [x] A test using the real saved Simplify slice shows an old posting moved to the end doesn't fool the overlap check.
 
 ### Step 3: Fetch descriptions
 
-Files: `describe.py`.
+Files: `describe.py`, `db.py` (`to_process()`).
 
-**Task:** Get the description text for each new posting, using `trafilatura` (a Python library that downloads a page and pulls out the main text, without running JavaScript). Store it in new columns on `postings`: `description`, `fetch_method` (plain, playwright or failed) and `low_confidence`. Do it in three parts.
+**Task:** Write `describe.fetch(posting)`, which gets a posting's description text using `trafilatura` (a Python library that downloads a page and pulls out the main text, without running JavaScript) and returns the text and the `fetch_method` (plain, playwright or failed). The text isn't stored: it's passed straight to scoring (Step 4), one posting at a time. Only `fetch_method` is saved, once the posting is sent (Step 7 wires it up). Do it in three parts.
 
-**3a. Fetch test, no DB.** Add `jobfinder fetch-test urls.txt`. For each URL, print the text length, the first ~300 characters and whether it would be low confidence. Save the raw HTML and extracted text to `data/fetch-test/`, and print a summary table (URL, site type, length, ok/low). Use 10–15 URLs covering Workday (RBC), Greenhouse, Lever, Ashby, iCIMS and a company-built page like jobs.rbc.com.
+**3a. Fetch test, no DB.** Add `jobfinder fetch-test urls.txt`. For each URL, print the text length, the first ~300 characters and whether it's too short (would need the browser). Save the raw HTML and extracted text to `data/fetch-test/`, and print a summary table (URL, site type, length, long enough or too short). Use 10–15 URLs covering Workday (RBC), Greenhouse, Lever, Ashby, iCIMS and a company-built page like jobs.rbc.com.
 
-**3b. Wire it in.** Run the same fetch on new postings. Use a timeout, a polite delay between requests, and a real User-Agent. If the text is empty or under about 300 characters (usually a page built with JavaScript), set `low_confidence = true` and keep going. 3c retries those pages with Playwright.
+**3b. Run it on real postings.** Add `db.to_process()`, which returns the postings with `date_posted` in the last 7 days, not sent yet, and `attempts` under 3. Run the same fetch on them and log the result (nothing saved yet). Use a timeout, a polite delay between requests, and a real User-Agent. If the text is empty or under about 300 characters (usually a page built with JavaScript), 3c retries it with Playwright.
 
-**3c. Playwright fallback.** When trafilatura returns empty text or under about 300 characters, load the URL in headless Chromium with Playwright, wait for the main content to appear, then run trafilatura on the rendered HTML. Only the fallback uses the browser. If Playwright also fails, keep `low_confidence = true`.
+**3c. Playwright fallback.** When trafilatura returns empty text or under about 300 characters, load the URL in headless Chromium with Playwright, wait for the main content to appear, then run trafilatura on the rendered HTML. Only the fallback uses the browser. If Playwright also fails, `fetch_method` is `failed`, and the posting is still scored with whatever text there is (title, company and location at least).
 
 **Done when:**
 
@@ -111,19 +170,18 @@ Files: `describe.py`.
 
 Files: `score.py`, `prompt.md`, `config.py`, `config.yaml`, `.env`.
 
-Fill in `config.yaml` and `config.py`. `config.yaml` has a `users:` list with one user for now: name, resume path (in `data/`), preferences text, webhook env-var name, Discord user ID, ping threshold, and a no-sponsorship score penalty (0 for now), plus the model name. Create `.env` for secrets only: the LLM API key now, the Discord webhook URL in step 6. `.env.example` lists the same keys with no values.
+Fill in `config.yaml` and `config.py`. `config.yaml` has one `user:` section (one user per DB; anyone else runs their own copy): name, resume path (in `data/`), preferences text, webhook env-var name, Discord user ID, ping threshold, and a no-sponsorship score penalty (0 for now), plus the model name. Create `.env` for secrets only: the LLM API key now, the Discord webhook URL in step 6. `.env.example` lists the same keys with no values.
 
-**Task:** For each (posting, user) pair without a score yet, call an LLM API with the user's resume, their preferences, and the posting's title, company, location and description. There's no rule-based filter, so the model judges everything: fit, seniority, field and location. Require structured JSON back:
+**Task:** Write `score.score(posting, text)`, which calls an LLM API with the user's resume, their preferences, and the posting's title, company, location and description (the text from Step 3). There's no rule-based filter, so the model judges everything: fit, seniority, field and location. Require structured JSON back:
 
 - `score` (0–100)
-- `role_type`
-- `level` (intern, new grad, or experienced)
-- `location_ok`
+- `experience_level` (intern, new grad, or experienced)
 - `eligibility_flags` (clearance required, US citizenship required, no sponsorship, TN mentioned), kept separate from the score
-- `missing_skills`
 - `reason` (one line)
 
-Put the resume and preferences in the cached part of the prompt. Save results to `scores`. Apply the user's no-sponsorship penalty after the model returns, so the penalty can change without re-scoring.
+Put the resume and preferences in the cached part of the prompt. Apply the user's no-sponsorship penalty to the score after the model returns. The answer is returned in memory and passed to Discord (Step 6); only `score` and `experience_level` are saved, once the posting is sent. This DB holds one user's scores; anyone else runs their own copy.
+
+Also ask the model whether the text is a real job description, not a cookie page, a "job closed" page or a login wall. Decide in this step how to record it (probably its own column, since it's a different thing from how the page was fetched: a Playwright page can still be a login wall) and whether closed jobs get posted. Adding a column only costs deleting the DB, which is free before Step 6.
 
 **Done when:**
 
@@ -141,9 +199,9 @@ Put the resume and preferences in the cached part of the prompt. Save results to
 
 ### Step 6: Post to Discord
 
-Files: `discord.py`.
+Files: `discord.py`, `db.py` (`mark_sent()`).
 
-**Task:** Post every scored posting, not only matches, to the user's forum-channel webhook with `thread_name` = "Company – Title (score)". The message body has the score, reason, location, eligibility flags and the link. Add forum tags with `applied_tags` (create the tags in the channel first): `match` or `below threshold`, the source, `no sponsorship` and `clearance`. Filtering the forum by the `match` tag then shows only matches. Ping (`<@USER_ID>` with `allowed_mentions`) only on `match`, and never for postings flagged clearance or citizenship required. Respect Discord rate limits: stay under 5 posts per 2 seconds and honor `429 retry_after`. Record a `posted_at` time in `scores` so nothing gets posted twice.
+**Task:** Write `discord.post(posting, result)`. Post every scored posting, not only matches, to the user's forum-channel webhook with `thread_name` = "Company – Title (score)". The message body has the score, reason, location, eligibility flags and the link. Add forum tags with `applied_tags` (create the tags in the channel first): `match` or `below threshold`, the source, `no sponsorship` and `clearance`. Filtering the forum by the `match` tag then shows only matches. Ping (`<@USER_ID>` with `allowed_mentions`) only on `match`, and never for postings flagged clearance or citizenship required. Respect Discord rate limits: stay under 5 posts per 2 seconds and honor `429 retry_after`. After a successful post, `db.mark_sent()` saves `fetch_method`, `score`, `experience_level` and the `sent_to_discord_at` time on `postings` (empty means not sent yet), so nothing gets posted twice.
 
 **Done when:**
 
@@ -155,16 +213,31 @@ Files: `discord.py`.
 
 ### Step 7: Run on a schedule on the laptop
 
-Files: `__main__.py`.
+Files: `__main__.py`, `db.py` (recording failures).
 
-**Task:** Add `jobfinder run`, which runs every collector in a `COLLECTORS` list (just `simplify.fetch` for now), saves what they return with `db.save_new`, then runs describe, score and Discord once on all new postings. Use a lock file so two runs never overlap. Log to `data/logs/` with rotation. Schedule it every 15 minutes with Windows Task Scheduler running `wsl.exe` with the run script, which starts WSL if it isn't running. Cron inside WSL only fires while WSL is up, and WSL shuts down when idle. Runs missed while the laptop is asleep are fine, since the next run catches up.
+**Task:** Add `jobfinder run`, which runs every collector in a `COLLECTORS` list (just `simplify.fetch` for now), saves what they return with `db.save_new`, then loops over `db.to_process()` (`date_posted` in the last 7 days, not sent yet, `attempts` under 3), one posting at a time: describe, score, post to Discord, mark sent (the `run()` in `CLAUDE.md`).
 
-Add a basic health check. If a collector errors or parses 0 postings from its download, post to a separate alerts webhook. At the end of each run, ping a free check-in service such as healthchecks.io, which emails you if the pings stop, because a run that never started can't report itself.
+**When a posting fails**, log it, sort the failure into one of these types, and move on to the next posting. It isn't marked sent, so the next run redoes it from the start.
+
+| Type | Examples | What happens |
+|---|---|---|
+| The posting is broken | describe crashes on the page; bad JSON twice; a Discord or LLM `400` (invalid post, prompt too long) | `attempts` +1 and `last_error` set. When `attempts` goes from 2 to 3, send one notice to the alerts webhook; after that `to_process()` skips it and nothing more is sent |
+| A service is down | Discord or the LLM API unreachable, `5xx`, `429` | Not counted; it waits for the next run. Each run re-scores waiting postings until it's back, a few cents per outage |
+| Our setup is broken | `401` / `403`: bad API key or webhook | Not counted (it would use up every posting's attempts within an hour). One alert, not one per run |
+| No usable description | text too short even after Playwright | Not a failure: scored and posted anyway, with `fetch_method = failed` |
+
+To retry a skipped posting after reviewing it, set its `attempts` back to 0. Put the command in `docs/runbook.md`. A skipped posting also stops mattering once it's more than 7 days old.
+
+Use a lock file so two runs never overlap. Log to `data/logs/` with rotation. Schedule it every 15 minutes with Windows Task Scheduler running `wsl.exe` with the run script, which starts WSL if it isn't running. Cron inside WSL only fires while WSL is up, and WSL shuts down when idle. Runs missed while the laptop is asleep are fine, since the next run catches up.
+
+Add a basic health check. If a collector errors, or a real download parses to 0 postings, post to a separate alerts webhook. A 304 (file unchanged, nothing downloaded) also returns 0 postings and must never alert: it happens on about half of all runs. At the end of each run, ping a free check-in service such as healthchecks.io, which emails you if the pings stop, because a run that never started can't report itself.
 
 **Done when:**
 
 - [ ] It runs on its own for 2–3 days and new posts show up without you doing anything.
 - [ ] Breaking the Simplify URL on purpose posts an alert, and disabling the scheduled task triggers a healthchecks.io email.
+- [ ] A posting that fails 3 times sends exactly one alert and is then skipped; setting `attempts` back to 0 makes the next run retry it.
+- [ ] A run that gets a 304 sends no alert.
 
 ## Phase 2: README-table repos
 
