@@ -1,6 +1,7 @@
 # Local data and private notes: never commit
 data/
 docs/sessions/
+docs/notes/
 .env
 
 # Python / tooling

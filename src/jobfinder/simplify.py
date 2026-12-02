@@ -19,7 +19,8 @@ URL = "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/dev/.gi
 SOURCE = "simplify"
 
 CHUNK_BYTES = 300_000  # ~400 postings, about a week of additions
-RETRY_CHUNK_BYTES = 1_000_000  # used if the first chunk fails to parse
+RETRY_CHUNK_BYTES = 1_000_000  # used if the first chunk fails to parse or doesn't overlap
+MIN_OVERLAP = 3  # known postings needed in a chunk's oldest part; see _overlaps()
 TIMEOUT_SECONDS = 30
 USER_AGENT = "jobfinder/0.1 (personal new-grad job alert script; python-urllib)"
 
@@ -190,18 +191,20 @@ def to_postings(raws: list[dict[str, Any]]) -> list[Posting]:
 
 
 def _overlaps(older_part: list[dict[str, Any]]) -> bool:
-    """Whether any entry in this older part of a chunk is already in the DB.
+    """Whether this older part of a chunk reaches back to postings already in the DB.
 
     Callers pass only the older part, never the newest entries: Simplify sometimes
-    moves an old posting to the end of the file, and that one is already in the DB,
-    so checking the end could pass even when a bulk import pushed recent postings
-    out of the chunk. Closed entries are checked too, for more chances to match.
+    moves an old posting to the end of the file, and that one is already in the DB.
+    At least MIN_OVERLAP must match, because a posting moved during a gap can drift
+    up into the older part; a real overlap matches ~90, moved ones 1 or 2. See
+    PLAN.md Step 2. Closed entries are checked too, for more chances to match.
     On Simplify's first run the DB has nothing to overlap with, so that counts as fine.
     """
     if not db.has_source(SOURCE):
         return True
     urls = [normalize_url(r["url"]) for r in older_part if r.get("url")]
-    return db.count_known(urls) > 0
+    needed = max(1, min(MIN_OVERLAP, len(urls)))  # all of them if fewer are checked
+    return db.count_known(urls) >= needed
 
 
 def fetch(chunk_bytes: int = CHUNK_BYTES, use_etag: bool = True) -> list[Posting]:
@@ -222,8 +225,8 @@ def fetch(chunk_bytes: int = CHUNK_BYTES, use_etag: bool = True) -> list[Posting
     if not _overlaps(dl.raws[: max(1, len(dl.raws) // 4)]):
         bigger = _bigger(chunk_bytes)
         log.warning(
-            "none of the oldest entries in the chunk is in the DB, so more was added than "
-            "the chunk holds; retrying with %d bytes", bigger,
+            "fewer than %d of the oldest entries in the chunk are in the DB, so more was "
+            "added than the chunk holds; retrying with %d bytes", MIN_OVERLAP, bigger,
         )
         n_small = len(dl.raws)
         dl = fetch_raw(bigger)

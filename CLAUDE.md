@@ -9,7 +9,7 @@ Everything runs on one Windows laptop, inside WSL. A "posting" is one job listin
 1. **Collect.** One collector per source (Simplify's JSON now, other GitHub job repos later). Each downloads only recent postings, never a whole file or repo, and turns them into `Posting` objects. Runs every 15 minutes.
 2. **Save new postings.** Add postings to SQLite (`data/jobfinder.db`) if they aren't there yet. The DB only remembers which postings exist and whether they've been sent; it doesn't store descriptions or LLM answers.
 3. **Get the description.** Request the posting's page and extract the text with trafilatura. If that comes back empty or too short, load the page with Playwright and try again. If both fail, score it anyway with what we have.
-4. **Score.** An LLM compares the posting to my resume and judges everything: fit, seniority, field, location, and eligibility flags (`no_sponsorship`, `citizenship_required`, `clearance_required`). There's no rule-based filter. With more than one resume, score against each and keep the best.
+4. **Score.** An LLM compares the posting to my resume and judges everything: fit, seniority, field, location, and eligibility flags (`no_sponsorship`, `citizenship_required`, `clearance_required`, and `tn_mentioned`, which is only shown on the post). There's no rule-based filter. With more than one resume, score against each and keep the best.
 5. **Post.** Every scored posting goes to a Discord forum thread, tagged `match` or `below threshold`, plus the source, `no sponsorship` and `clearance`. Discord is the record of the description and the LLM's answer.
 6. **Notify.** Ping me only on `match` (score at or above my threshold in `config.yaml`). Postings flagged clearance or citizenship required never ping.
 
@@ -22,10 +22,10 @@ def run():
     for fetch in COLLECTORS:
         db.save_new(fetch())      # collector: download + clean; db: save unseen postings
     for posting in db.to_process():          # last 7 days, not sent yet, attempts < 3
-        text = describe.fetch(posting)       # description, in memory only
-        result = score.score(posting, text)  # LLM answer, in memory only
+        text, method = describe.fetch(posting)  # description (in memory only) + fetch_method
+        result = score.score(posting, text)     # LLM answer, in memory only
         discord.post(posting, result)
-        db.mark_sent(posting, result)        # saves fetch_method, score, experience_level, sent time
+        db.mark_sent(posting, method, result)   # saves fetch_method, score, experience_level, sent time
 ```
 
 The file layout is in Step 0 of `PLAN.md`.
@@ -56,6 +56,7 @@ Only work on the step I name. Later steps in `PLAN.md` are context, not tasks. L
 ## Docs
 
 - **Session notes** go in `docs/sessions/YYYY-MM-DD-stepNN.md` (gitignored), written at the end of each session, in plain language for me. Headings: Goal for this session · What got built · How to run and check it · Questions I asked (each with its answer) · Problems and decisions · Next time.
+- **Code map** in `docs/notes/code-map.md` (gitignored): which functions are in which file, what calls what, and what each command runs, in plain language for me. Update it whenever a step adds, removes or renames functions or commands.
 - **Durable docs** in `docs/` are committed: `architecture.md`, `decisions.md` (only gotchas and rejected alternatives that `PLAN.md` doesn't make obvious, grouped by step, each line dated; most decisions belong in `PLAN.md`), `adding-a-collector.md`, `runbook.md`. Update them only when something real changes, and tell me when you do.
 - **`PLAN.md`** is the roadmap. If a step changes while we build it, propose the edit to `PLAN.md` rather than drifting from it.
 

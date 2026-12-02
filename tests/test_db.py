@@ -185,6 +185,20 @@ def test_old_posting_moved_to_end_does_not_fool_overlap(monkeypatch: pytest.Monk
     assert len(calls) == 2  # it retried with a bigger chunk
 
 
+def test_moved_postings_in_oldest_quarter_do_not_fool_overlap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two old postings were moved during a gap, and later additions pushed them up
+    into the oldest quarter of the chunk. Two matches isn't a real overlap."""
+    known = RAWS[: N // 3]
+    db.save_new(simplify.to_postings(known))
+    moved = [r for r in known if simplify.is_open(r)][:2]
+    chunk = moved + RAWS[N // 3 + 10 :]  # the two moved ones sit at the very start
+    assert db.count_known([simplify.normalize_url(r["url"]) for r in chunk[: len(chunk) // 4]]) == 2
+
+    calls = _fake_downloads(monkeypatch, Download(chunk, None, 1), Download(RAWS, None, 1))
+    simplify.fetch()
+    assert len(calls) == 2  # it retried with a bigger chunk
+
+
 def test_no_overlap_retries_with_bigger_chunk(monkeypatch: pytest.MonkeyPatch) -> None:
     db.save_new(POSTINGS[:10])  # the DB knows only the oldest postings in the slice
     calls = _fake_downloads(monkeypatch, Download(RAWS[-5:], None, 1), Download(RAWS, None, 1))

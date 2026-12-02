@@ -20,9 +20,10 @@ jobfinder/
 ├── tests/               # tests for normalize_url and the README parser
 ├── data/                # gitignored: jobfinder.db, logs/, resume
 ├── docs/sessions/       # gitignored: session notes
+├── docs/notes/          # gitignored: my code map (which functions are in which file)
 ├── config.yaml          # settings: users, threshold, model name
 ├── .env.example         # secret names with no values (.env itself is gitignored)
-├── .gitignore           # data/, docs/sessions/, .env, venv, __pycache__
+├── .gitignore           # data/, docs/sessions/, docs/notes/, .env, venv, __pycache__
 ├── pyproject.toml       # project definition and dependencies
 ├── CLAUDE.md
 └── PLAN.md              # loaded through CLAUDE.md
@@ -104,9 +105,25 @@ Only the Step 2 columns are `Posting` fields. The rest are filled in by the pipe
    - File unchanged: GitHub replies `304 Not Modified` and sends nothing. Collecting stops here, 0 bytes downloaded. The file updates about every 30 minutes, so about half of 15-minute runs stop here.
    - File changed (or no saved ETag): GitHub replies `200` with the file size and the new ETag. Go on.
 3. **Download the end of the file.** Simplify adds new postings at the end of `listings.json`, so download only its last 300 KB (`206 Partial Content`), then clean and parse it as in Step 1.
-4. **Overlap check.** At least one posting in the **oldest quarter** of the chunk (its start, about 110 entries in a 300 KB chunk) must already be in the DB. That answers "does the chunk reach back to what we already have?". Checking anywhere in the chunk isn't enough: Simplify sometimes moves an old posting to the end of the file (about 1 a day), and that posting is already in the DB, so after a bulk import it could make the check pass while recent postings in the gap get skipped silently. Closed entries are never saved, so some of the oldest quarter won't match, but about 85% of entries are open, which leaves plenty to match. Skipped on a source's first run, when the DB has nothing to overlap with.
+4. **Overlap check.** At least **3** postings in the **oldest quarter** of the chunk (its start, about 110 entries in a 300 KB chunk) must already be in the DB, or all of them if fewer than 3 are checked. Skipped on a source's first run, when the DB has nothing to overlap with. Why it works this way:
+   - *The gap it catches.* Normally the start of the chunk is full of postings we already have (about 90 of the ~110), which proves the chunk reaches back to where the last run left off. If the laptop was off and Simplify added more than the chunk holds, the start of the chunk is all new, and the postings above it would be missed:
+     ```
+     A           ← last posting we saw
+     163 new     ← missed: above our chunk
+     437 new     ← our chunk: nothing known at its start → retry bigger
+     ```
+   - *Why only the oldest quarter, not the whole chunk.* Simplify sometimes moves an old posting to the end of the file (about 1 a day). That posting is already in the DB, so if it lands near the end of the chunk, checking the whole chunk would find it and think there's no gap.
+   - *Why 3, not 1.* If the move happens in the middle of a gap, later additions can push the moved posting up into the oldest quarter:
+     ```
+     A           ← last posting we saw
+     163 new     ← missed
+     X           ← old posting we already have, moved here   ┐
+     436 new                                                 ┘ our chunk
+     ```
+     One known posting would make the check pass and the 163 would be skipped with no warning. A real overlap has about 90 known postings at the start; moved ones are 1, maybe 2. So 3 tells them apart. It's rare (it needs a bulk import and a move at the same time) but silent, which is why it's worth guarding. If 3 ever causes a needless retry, the only cost is a 1 MB download.
+   - Closed entries are never saved, so some of the oldest quarter won't match, but about 85% of entries are open, which leaves plenty.
    - Overlap found: go on. This is the normal case.
-   - None found: more was added than the chunk holds (a bulk import, or the laptop was off a long time). Retry once with about 1 MB (~1,300 postings, 3–4 weeks of the file). This time check every entry older than the first chunk's (its oldest quarter would be 3–4 weeks old, older than anything a young DB holds). If there's still no overlap, log a warning and save everything. A retry saves every posting in the bigger chunk, so it also saves a few hundred older ones we never had; the 7-day rule keeps them from being scored.
+   - None found: more was added than the chunk holds (a bulk import, or the laptop was off a long time). Retry once with about 1 MB (~1,300 postings, 3–4 weeks of the file). This time check every entry older than the first chunk's (its oldest quarter would be 3–4 weeks old, older than anything a young DB holds), with the same "at least 3" rule. If there's still no overlap, log a warning and save everything. A retry saves every posting in the bigger chunk, so it also saves a few hundred older ones we never had; the 7-day rule keeps them from being scored.
 5. **Stage the new ETag** in `etags`, not saved yet.
 6. **Save.** `save_new(postings)` inserts the postings whose `normalized_url` isn't in the DB yet, then commits them and the new ETag together, so a crash saves neither and the next run just downloads again. It returns only the new postings, and the command prints how many.
 
@@ -146,6 +163,7 @@ Checked Nov 30, 2026 against older versions of the file: every new posting over 
 - [ ] A run after an update downloads only the bottom chunk, and the overlap check passes.
 - [x] Forcing the overlap check to fail (delete the newest ~20 rows, then use a 5 KB chunk) retries with a bigger chunk. Expect a few hundred new, not 20: the 1 MB retry also saves older postings the 300 KB chunk never held. Delete the DB and run `collect` again afterwards to get back to normal.
 - [x] A test using the real saved Simplify slice shows an old posting moved to the end doesn't fool the overlap check.
+- [x] A test shows two moved postings sitting in the oldest quarter still trigger the retry.
 
 ### Step 3: Fetch descriptions
 
@@ -176,7 +194,7 @@ Fill in `config.yaml` and `config.py`. `config.yaml` has one `user:` section (on
 
 - `score` (0–100)
 - `experience_level` (intern, new grad, or experienced)
-- `eligibility_flags` (clearance required, US citizenship required, no sponsorship, TN mentioned), kept separate from the score
+- `eligibility_flags` (clearance required, US citizenship required, no sponsorship, TN mentioned), kept separate from the score. TN mentioned is only shown on the Discord post; it doesn't affect the score or pings
 - `reason` (one line)
 
 Put the resume and preferences in the cached part of the prompt. Apply the user's no-sponsorship penalty to the score after the model returns. The answer is returned in memory and passed to Discord (Step 6); only `score` and `experience_level` are saved, once the posting is sent. This DB holds one user's scores; anyone else runs their own copy.
