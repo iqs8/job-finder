@@ -7,10 +7,13 @@ The fixtures are the JSON-LD blocks cut out of real pages (the full pages are
 
 import http.client
 import json
+import socket
 import urllib.error
 from pathlib import Path
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from jobfinder import describe
 from jobfinder.describe import (
@@ -118,23 +121,144 @@ def test_page_text_needs_the_higher_limit() -> None:
 # ---------- A broken download never stops the run ----------
 
 
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://x", code, "msg", {}, None)  # type: ignore[arg-type]
+
+
+def _broken_plain(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    def broken(url: str) -> str:
+        raise error
+
+    monkeypatch.setattr(describe, "_fetch_plain", broken)
+
+
 @pytest.mark.parametrize(
     "error",
     [
         http.client.IncompleteRead(b"<html>half a page"),  # the site cut the page off (TikTok)
         http.client.RemoteDisconnected("closed"),  # the site hung up
-        urllib.error.URLError("no such host"),  # unreachable
         TimeoutError("timed out"),
-        urllib.error.HTTPError("https://x", 503, "down", {}, None),  # type: ignore[arg-type]
+        urllib.error.URLError(TimeoutError("timed out")),
+        urllib.error.URLError(ConnectionRefusedError("refused")),
+        urllib.error.URLError(socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")),  # DNS blip
+        _http_error(503),
+        _http_error(429),
     ],
 )
-def test_broken_download_is_failed_not_a_crash(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
-    def broken(url: str) -> str:
-        raise error
-
-    monkeypatch.setattr(describe, "_fetch_plain", broken)
+def test_site_down_for_now_means_retry_later(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    """Not a crash, and not given up on: the next run tries again."""
+    _broken_plain(monkeypatch, error)
     r = describe.fetch_url("https://example.com/job/1", use_browser=False)
-    assert r.method == "failed" and r.text == "" and r.plain_error
+    assert r.retry_later and r.plain_error and r.text == ""
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _http_error(403),  # blocked
+        _http_error(404),  # gone
+        _http_error(410),
+        urllib.error.URLError(socket.gaierror(socket.EAI_NONAME, "Name or service not known")),  # domain is gone
+    ],
+)
+def test_blocked_or_gone_means_failed(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    _broken_plain(monkeypatch, error)
+    r = describe.fetch_url("https://example.com/job/1", use_browser=False)
+    assert r.method == "failed" and r.retry_later is None
+
+
+def test_fetch_raises_site_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """fetch() (what run() calls) turns "retry later" into SiteUnavailable."""
+    down = describe.PageResult(url="https://example.com/job/1", text="", method="failed", retry_later="plain download: HTTP 503")
+    monkeypatch.setattr(describe, "fetch_url", lambda url: down)
+    posting = describe.Posting(source="simplify", company="Co", title="Dev", normalized_url="https://example.com/job/1")
+    with pytest.raises(describe.SiteUnavailable):
+        describe.fetch(posting)
+
+
+# ---------- The browser: broken setup stops the run, page problems don't ----------
+
+
+class _FakeContext:
+    pass
+
+
+def _browser_page(monkeypatch: pytest.MonkeyPatch, result: object, alive: bool = True) -> None:
+    """Plain download blocked (403), so the browser runs and gives `result`
+    (a (html, frames, status) tuple, or an exception to raise)."""
+    _broken_plain(monkeypatch, _http_error(403))
+    monkeypatch.setattr(describe, "_get_context", lambda: _FakeContext())
+    monkeypatch.setattr(describe, "_browser_alive", lambda: alive)
+    monkeypatch.setattr(describe, "_shut_down_quietly", lambda: None)
+
+    def rendered(url: str) -> object:
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(describe, "_fetch_rendered", rendered)
+
+
+def test_browser_that_cannot_start_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Chromium missing or a Linux library broken: not every posting "failed"."""
+    _broken_plain(monkeypatch, _http_error(403))
+
+    class NoBrowser:
+        def start(self) -> None:
+            raise PlaywrightError("Executable doesn't exist at /home/x/.cache/ms-playwright/chromium")
+
+    monkeypatch.setattr(describe, "sync_playwright", lambda: NoBrowser())
+    with pytest.raises(describe.BrowserUnavailable):
+        describe.fetch_url("https://example.com/job/1")
+
+
+def test_browser_crash_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    _browser_page(monkeypatch, PlaywrightError("Target page, context or browser has been closed"), alive=False)
+    with pytest.raises(describe.BrowserUnavailable):
+        describe.fetch_url("https://example.com/job/1")
+
+
+def test_page_that_never_loads_means_retry_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    _browser_page(monkeypatch, PlaywrightTimeout("Timeout 30000ms exceeded"))
+    r = describe.fetch_url("https://example.com/job/1")
+    assert r.retry_later and r.method == "failed"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "net::ERR_CONNECTION_RESET at https://example.com/job/1",
+        "net::ERR_CONNECTION_REFUSED at https://example.com/job/1",
+        "net::ERR_TIMED_OUT at https://example.com/job/1",
+        "net::ERR_EMPTY_RESPONSE at https://example.com/job/1",
+        "net::ERR_NAME_RESOLUTION_FAILED at https://example.com/job/1",  # DNS blip
+    ],
+)
+def test_browser_connection_errors_mean_retry_later(monkeypatch: pytest.MonkeyPatch, message: str) -> None:
+    """The browser runs last, so its connection errors decide: down for now, not failed."""
+    _browser_page(monkeypatch, PlaywrightError(message))
+    r = describe.fetch_url("https://example.com/job/1")
+    assert r.retry_later and r.method == "failed"
+
+
+def test_page_error_with_browser_alive_means_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The domain doesn't exist: gone, not down."""
+    _browser_page(monkeypatch, PlaywrightError("net::ERR_NAME_NOT_RESOLVED at https://example.com/job/1"))
+    r = describe.fetch_url("https://example.com/job/1")
+    assert r.method == "failed" and r.retry_later is None
+
+
+def test_browser_gets_503_means_retry_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    _browser_page(monkeypatch, ("<html><body>Service Unavailable</body></html>", [], 503))
+    r = describe.fetch_url("https://example.com/job/1")
+    assert r.retry_later == "browser: HTTP 503"
+
+
+def test_browser_gets_captcha_means_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The browser loaded a real page (a CAPTCHA, 200 or 403): that's an answer, not an outage."""
+    _browser_page(monkeypatch, ("<html><body><p>Let's confirm you are human.</p></body></html>", [], 200))
+    r = describe.fetch_url("https://example.com/job/1")
+    assert r.method == "failed" and r.retry_later is None
 
 
 # ---------- Which links skip the plain download / which embedded windows count ----------

@@ -191,7 +191,11 @@ On hosts in `PAGE_TEXT_FIRST_HOSTS` the order is swapped (Oracle: its JSON-LD ca
 - Some careers pages show the job inside an embedded job-site window (an iframe, e.g. `?gh_jid=` Greenhouse links). The browser also reads embedded windows from hosts in `EMBEDDED_JOB_HOSTS` (never videos, cookie popups or chat widgets) and prefers them to the outer page. For links with a parameter in `EMBED_PARAMS`, only JSON-LD counts from the plain download, since the outer page's text is usually menus or a cookie banner.
 - Hosts in `DESCRIPTION_SELECTORS` name the element that holds the description; the browser stops waiting as soon as it appears (Workday). Other sites wait until the page goes quiet, at most 15 s.
 - Bot checks are never disguised around. iCIMS on `*.icims.com` shows a CAPTCHA to automated browsers (about 5% of postings); those end as `failed`.
-- If neither way is enough even with the browser, `fetch_method` is `failed` and the posting isn't scored; it goes to the "couldn't fetch posting" channel (Steps 4 and 6). Page problems never raise; only bugs, or a browser that can't start, do.
+- If neither way is enough even with the browser, the outcome depends on why:
+  - **Blocked or gone** (403, 404, 410, a CAPTCHA, too little text, an unknown domain): `fetch_method` is `failed` and the posting isn't scored; it goes to the "couldn't fetch posting" channel (Steps 4 and 6).
+  - **The site is down for now** (5xx, 429, a timeout, a dropped connection, on the last thing tried): `fetch()` raises `SiteUnavailable`. The posting is left alone and the next run tries again (Step 7, "a service is down"). If the site stays down, the 7-day window ends it.
+  - **The browser can't start or has crashed**: `fetch()` raises `BrowserUnavailable` and the run stops (Step 7, "our setup is broken"). Otherwise a broken browser would turn every Workday posting into `failed` and use them up.
+  - Anything else raising is a bug.
 
 Measured Dec 2, 2026 on 20 real postings: 12 plain, 8 browser, 0 failed; the text came from JSON-LD for 18. Workday takes about 3 s per posting in the browser.
 
@@ -264,6 +268,8 @@ Files: `discord.py`, `db.py` (`mark_sent()`).
 
 Postings sent to either "couldn't" channel are marked sent like any other (with `score` empty when not scored), so they aren't posted twice. Channel names are up to you; only the webhook URLs matter to the code.
 
+The "couldn't fetch posting" message needs to say why it failed, but `describe.fetch()` only returns `(text, fetch_method)` today; the reason (e.g. "plain download: HTTP 405; browser: 171 chars") is only logged. In this step, make `fetch()` also return it, and update the `run()` sketch in `CLAUDE.md`. A CAPTCHA isn't detected as such: it shows up as too little text.
+
 **Done when:**
 
 - [ ] Test posts show up as forum threads with the right tags.
@@ -284,11 +290,13 @@ Files: `__main__.py`, `db.py` (recording failures).
 | Type | Examples | What happens |
 |---|---|---|
 | The posting is broken | describe crashes on the page; bad JSON twice; a Discord or LLM `400` (invalid post, prompt too long) | `attempts` +1 and `last_error` set. When `attempts` goes from 2 to 3, send one notice to the alerts webhook; after that `to_process()` skips it and nothing more is sent |
-| A service is down | Discord or the LLM API unreachable, `5xx`, `429` | Not counted; it waits for the next run. Each run re-scores waiting postings until it's back, a few cents per outage |
-| Our setup is broken | `401` / `403`: bad API key or webhook | Not counted (it would use up every posting's attempts within an hour). One alert, not one per run |
+| A service is down | Discord or the LLM API unreachable, `5xx`, `429`; the posting's own site down for now (`describe` raises `SiteUnavailable`) | Not counted; it waits for the next run. Each run re-scores waiting postings until it's back, a few cents per outage |
+| Our setup is broken | `401` / `403`: bad API key or webhook; the browser can't start or crashed (`describe` raises `BrowserUnavailable`) | Not counted (it would use up every posting's attempts within an hour). One alert, not one per run; for the browser, stop the run |
 | No description at all | `fetch_method = failed`: bot check, dead page, text too short even after Playwright | Not a failure: not scored, sent to the "couldn't fetch posting" channel and marked sent (Step 6) |
 | Not really the job | the model says `too_little` or `not_a_job_page` | Not a failure: sent to the "couldn't read posting" channel and marked sent (Step 6) |
 | Job closed | the model says `closed` | Not a failure: nothing sent; `attempts = 3` and `last_error = closed` straight away, with no alert, so it isn't redone |
+
+**A posting's site that stays "down" (to decide in this step).** `SiteUnavailable` means "try again next run", but some sites always answer bots with a 503 or 429, or always time out. Left alone, such a posting is fetched every 15 minutes for 7 days (about 670 requests to that site, which isn't polite) and then ages out without ever appearing in Discord. Suggested: count consecutive "down" runs per posting (a new column, e.g. `down_count`), and after about 12 (3 hours) give up: `fetch_method = failed`, sent to the "couldn't fetch posting" channel with the reason, e.g. "site down for 3 hours (HTTP 503)". At the least, log each one.
 
 To retry a skipped posting after reviewing it, set its `attempts` back to 0. Put the command in `docs/runbook.md`. A skipped posting also stops mattering once it's more than 7 days old.
 

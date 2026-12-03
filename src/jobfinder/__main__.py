@@ -124,7 +124,10 @@ def fetch_test(urls_file: Path | None, from_db: int | None, use_browser: bool) -
                 print(f"  browser: {r.rendered_error or _reading(r.rendered)}")
                 if r.rendered_frame:
                     print(f"  (read from an embedded window: {r.rendered_frame[:100]})")
-            print(f"  → {r.method}, {len(r.text)} chars from {r.source or 'nothing'}, {seconds[-1]:.1f} s")
+            if r.retry_later:
+                print(f"  → site down for now, would retry next run ({r.retry_later}), {seconds[-1]:.1f} s")
+            else:
+                print(f"  → {r.method}, {len(r.text)} chars from {r.source or 'nothing'}, {seconds[-1]:.1f} s")
             preview = " ".join(r.text[:300].split())
             print(f"  {preview or '(no text)'}")
 
@@ -141,18 +144,20 @@ def fetch_test(urls_file: Path | None, from_db: int | None, use_browser: bool) -
     for i, (url, r, secs) in enumerate(zip(urls, results, seconds), 1):
         plain = "skip" if r.plain_skipped else "err" if r.plain_error else str(len(r.plain.text))
         browser = "-" if r.rendered_html is None and not r.rendered_error else ("err" if r.rendered_error else str(len(r.rendered.text)))
-        print(f"{i:>2}  {site_type(url):<15} {plain:>7} {browser:>7}  {r.method:<10} {r.source or '-':<11} "
+        result = "retry" if r.retry_later else r.method
+        print(f"{i:>2}  {site_type(url):<15} {plain:>7} {browser:>7}  {result:<10} {r.source or '-':<11} "
               f"{len(r.text):>6} {secs:>5.1f}  {url[:70]}")
 
     tried = [r for r in results if not r.plain_skipped]
     not_enough = sum(not r.plain.enough for r in tried)
-    methods = Counter(r.method for r in results)
+    methods = Counter("retry" if r.retry_later else r.method for r in results)
     sources = Counter(r.source for r in results if r.method != "failed")
     print(f"\nplain download not enough: {not_enough} of {len(tried)} tried"
           f" ({len(results) - len(tried)} skipped straight to the browser)")
     print(f"description read from: json-ld {sources['json-ld']}, trafilatura {sources['trafilatura']}")
     print(f"total time: {sum(seconds):.0f} s, average {sum(seconds) / max(len(seconds), 1):.1f} s per URL")
-    print("by method: " + ", ".join(f"{m} {methods[m]}" for m in ("plain", "playwright", "failed")))
+    print("by method: " + ", ".join(f"{m} {methods[m]}" for m in ("plain", "playwright", "failed"))
+          + f" (and {methods['retry']} site down for now, would retry next run)")
     print(f"HTML and text saved in {FETCH_TEST_DIR}/. Nothing written to the DB.")
     log.info("fetch-test methods: %s", dict(methods))
 

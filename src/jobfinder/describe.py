@@ -12,9 +12,17 @@ in headless Chromium with Playwright and reads the rendered page the same two wa
 It returns the text and how it got it (fetch_method). The text is never stored: the
 caller passes it straight to scoring.
 
-Normal page problems (a 404, a timeout, a page that won't load) don't raise: they end
-up as fetch_method "failed", and the posting is still scored with what there is.
-Only real bugs, or a browser that can't start at all (our setup is broken), raise.
+What can go wrong, and what fetch() does:
+
+- The page is blocked or gone (403, 404, 410, a CAPTCHA, too little text even in the
+  browser): fetch_method "failed". Not scored; it goes to the "couldn't fetch posting"
+  channel (PLAN.md Steps 4 and 6).
+- The site is down for now (5xx, 429, a timeout, a connection error or DNS blip):
+  raises SiteUnavailable. The posting
+  is left alone and the next run tries again (PLAN.md Step 7, "a service is down").
+- The browser can't start or has crashed: raises BrowserUnavailable. That's our
+  setup, not the posting, so the run stops instead of failing every posting.
+- Anything else raising is a bug.
 
 The browser starts the first time a posting needs it and stays open for the rest of
 the run, so call close() at the end.
@@ -25,6 +33,7 @@ import http.client
 import json
 import logging
 import re
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -42,6 +51,15 @@ from jobfinder.models import Posting
 log = logging.getLogger(__name__)
 
 FetchMethod = Literal["plain", "playwright", "failed"]
+
+
+class SiteUnavailable(Exception):
+    """The posting's site is down for now (5xx, 429, a timeout, a connection error or
+    DNS blip). Not the posting's fault: leave it for the next run."""
+
+
+class BrowserUnavailable(RuntimeError):
+    """The browser can't start, or has crashed. Our setup, not the posting: stop."""
 
 # Less text than this means we don't have the description yet (try the next way).
 # JSON-LD is the company's own description, so a short one is most likely a short
@@ -162,6 +180,7 @@ class PageResult:
     text: str  # the best text found
     method: FetchMethod
     source: str = ""  # where `text` came from: "json-ld" or "trafilatura"
+    retry_later: str | None = None  # site down for now (5xx, 429, timeout): why; fetch() raises SiteUnavailable
     plain_skipped: bool = False  # host in NO_PLAIN_HOSTS: went straight to the browser
     plain_html: str | None = None
     plain: Reading = field(default_factory=Reading)
@@ -169,6 +188,7 @@ class PageResult:
     rendered_html: str | None = None
     rendered: Reading = field(default_factory=Reading)
     rendered_error: str | None = None
+    rendered_status: int | None = None  # HTTP status the browser got
     rendered_frame: str | None = None  # embedded window the text came from, if any
 
 
@@ -365,16 +385,36 @@ def _get_context() -> BrowserContext:
     """Start headless Chromium the first time it's needed, with one session (context)
     for the whole run. Keeping the session keeps its cookies, like a normal browser:
     once a site's bot check has passed, the next pages from that site load without
-    a new check. If the browser can't start, that's our setup, not the posting, so
-    the error is raised."""
+    a new check. If the browser can't start (not installed, a Linux library missing),
+    that's our setup, not the posting: raises BrowserUnavailable."""
     global _playwright, _browser, _context
     if _context is None:
         log.info("starting headless Chromium")
-        _playwright = sync_playwright().start()
-        _browser = _playwright.chromium.launch()
-        _context = _browser.new_context(user_agent=USER_AGENT, locale="en-CA")
-        _context.route("**/*", _skip_heavy)
+        try:
+            _playwright = sync_playwright().start()
+            _browser = _playwright.chromium.launch()
+            _context = _browser.new_context(user_agent=USER_AGENT, locale="en-CA")
+            _context.route("**/*", _skip_heavy)
+        except PlaywrightError as err:
+            _shut_down_quietly()
+            raise BrowserUnavailable(f"browser can't start: {str(err).splitlines()[0]}") from err
     return _context
+
+
+def _browser_alive() -> bool:
+    return _browser is not None and _browser.is_connected()
+
+
+def _shut_down_quietly() -> None:
+    """Forget a broken browser so nothing reuses it; ignore errors closing it."""
+    global _playwright, _browser, _context
+    for closer in (_browser.close if _browser else None, _playwright.stop if _playwright else None):
+        if closer:
+            try:
+                closer()
+            except Exception:  # it's already broken; nothing more to do
+                pass
+    _playwright = _browser = _context = None
 
 
 def _skip_heavy(route: Route) -> None:
@@ -385,14 +425,15 @@ def _skip_heavy(route: Route) -> None:
         route.continue_()
 
 
-def _fetch_rendered(url: str) -> tuple[str, list[tuple[str, str]]]:
+def _fetch_rendered(url: str) -> tuple[str, list[tuple[str, str]], int | None]:
     """Load the page in the browser, let its JavaScript run, and return its HTML,
-    plus (url, HTML) for each embedded window from a job-site host."""
+    (url, HTML) for each embedded window from a job-site host, and the HTTP status."""
     context = _get_context()
     _wait_turn()
     page = context.new_page()
     try:
-        page.goto(url, wait_until="domcontentloaded", timeout=BROWSER_TIMEOUT_MS)
+        response = page.goto(url, wait_until="domcontentloaded", timeout=BROWSER_TIMEOUT_MS)
+        status = response.status if response else None
         selector = _description_selector(url)
         try:
             if selector:
@@ -413,9 +454,10 @@ def _fetch_rendered(url: str) -> tuple[str, list[tuple[str, str]]]:
                     frames.append((frame.url, frame.content()))
                 except PlaywrightError:  # the window went away while we read it
                     log.debug("couldn't read embedded window %s", frame.url)
-        return page.content(), frames
+        return page.content(), frames, status
     finally:
-        page.close()
+        if _browser_alive():
+            page.close()
 
 
 def close() -> None:
@@ -433,11 +475,52 @@ def close() -> None:
 # ---------- One posting ----------
 
 
+def _is_temporary(status: int | None) -> bool:
+    """5xx (the site's side is broken) and 429 (slow down): try again next run."""
+    return status is not None and (status == 429 or status >= 500)
+
+
+def _plain_error_is_temporary(err: Exception) -> bool:
+    """A timeout, a dropped or refused connection, a page cut off partway, or a DNS
+    lookup that failed for now (EAI_AGAIN: WSL has these blips). Not temporary: a
+    domain that doesn't exist (EAI_NONAME) or anything else."""
+    if isinstance(err, urllib.error.HTTPError):
+        return _is_temporary(err.code)
+    reason = err.reason if isinstance(err, urllib.error.URLError) else err
+    if isinstance(reason, socket.gaierror):
+        return reason.errno == socket.EAI_AGAIN
+    return isinstance(reason, (TimeoutError, ConnectionError, http.client.HTTPException))
+
+
+# The browser's version of "the site is down for now": it reports these as plain
+# errors (net::ERR_…), not as timeouts. ERR_NAME_NOT_RESOLVED (the domain doesn't
+# exist) is left out on purpose: that's gone, not down.
+BROWSER_TEMPORARY_ERRORS = (
+    "ERR_CONNECTION_RESET",
+    "ERR_CONNECTION_REFUSED",
+    "ERR_CONNECTION_CLOSED",
+    "ERR_CONNECTION_TIMED_OUT",
+    "ERR_TIMED_OUT",
+    "ERR_EMPTY_RESPONSE",
+    "ERR_NETWORK_CHANGED",
+    "ERR_INTERNET_DISCONNECTED",
+    "ERR_NAME_RESOLUTION_FAILED",  # a DNS lookup that failed for now
+)
+
+
+def _browser_error_is_temporary(err: PlaywrightError) -> bool:
+    if isinstance(err, PlaywrightTimeout):  # the page never loaded
+        return True
+    message = str(err)
+    return any(f"net::{code}" in message for code in BROWSER_TEMPORARY_ERRORS)
+
+
 def fetch_url(url: str, use_browser: bool = True) -> PageResult:
     """Get the description text for one link, with every detail of how it went."""
     page_url = posting_page_url(url)
     r = PageResult(url=page_url, text="", method="failed")
 
+    plain_temporary = False
     # Without a browser to fall back on, try plain even where it never works.
     r.plain_skipped = use_browser and _skips_plain(page_url)
     if not r.plain_skipped:
@@ -446,11 +529,13 @@ def fetch_url(url: str, use_browser: bool = True) -> PageResult:
             r.plain = read_description(r.plain_html, page_url)
         except urllib.error.HTTPError as err:
             r.plain_error = f"HTTP {err.code}"
+            plain_temporary = _is_temporary(err.code)
         except (urllib.error.URLError, http.client.HTTPException, OSError) as err:
             # URLError: unreachable. HTTPException: the site broke the HTTP exchange,
             # e.g. cut the page off partway (IncompleteRead, seen on TikTok).
             # OSError: timeouts and dropped connections.
             r.plain_error = f"{type(err).__name__}: {str(err)[:200]}"
+            plain_temporary = _plain_error_is_temporary(err)
 
     if r.plain.enough and r.plain.source == "trafilatura" and _is_embed_link(page_url):
         r.plain.enough = False  # the outer page's text, not the embedded job (EMBED_PARAMS)
@@ -460,9 +545,12 @@ def fetch_url(url: str, use_browser: bool = True) -> PageResult:
 
     # 404/410: the job is gone, and a browser would only get the same page.
     gone = r.plain_error in {"HTTP 404", "HTTP 410"}
+    browser_temporary = False
     if use_browser and not gone:
+        _get_context()  # outside the try: a browser that can't start stops the run
         try:
-            r.rendered_html, frames = _fetch_rendered(page_url)
+            r.rendered_html, frames, r.rendered_status = _fetch_rendered(page_url)
+            browser_temporary = _is_temporary(r.rendered_status)
             r.rendered = read_description(r.rendered_html, page_url)
             # The job inside an embedded job-site window beats the outer page,
             # which may only be the company's cookie banner and marketing (Gruve).
@@ -472,7 +560,11 @@ def fetch_url(url: str, use_browser: bool = True) -> PageResult:
                     r.rendered, r.rendered_html, r.rendered_frame = reading, frame_html, frame_url
                     break
         except PlaywrightError as err:
+            if not _browser_alive():  # the browser crashed: our setup, not this page
+                _shut_down_quietly()
+                raise BrowserUnavailable(f"browser crashed: {str(err).splitlines()[0]}") from err
             r.rendered_error = f"{type(err).__name__}: {str(err).splitlines()[0]}"
+            browser_temporary = _browser_error_is_temporary(err)
         if r.rendered.enough:
             r.text, r.source, r.method = r.rendered.text, r.rendered.source, "playwright"
             return r
@@ -481,12 +573,24 @@ def fetch_url(url: str, use_browser: bool = True) -> PageResult:
     # run() doesn't score it (PLAN.md Step 4).
     best = max(r.plain, r.rendered, key=lambda reading: len(reading.text))
     r.text, r.source = best.text, best.source
+    # Unless the site is only down for now. The last thing tried decides: if the
+    # browser loaded a real page (a CAPTCHA, a short page), that's an answer.
+    browser_tried = r.rendered_html is not None or r.rendered_error is not None
+    if browser_tried and browser_temporary:
+        r.retry_later = f"browser: {r.rendered_error or f'HTTP {r.rendered_status}'}"
+    elif not browser_tried and plain_temporary:
+        r.retry_later = f"plain download: {r.plain_error}"
     return r
 
 
 def fetch(posting: Posting) -> tuple[str, FetchMethod]:
-    """Get one posting's description text and how it was fetched."""
+    """Get one posting's description text and how it was fetched.
+
+    Raises SiteUnavailable if the site is down for now (try again next run), and
+    BrowserUnavailable if the browser is broken (stop the run)."""
     r = fetch_url(posting.normalized_url)
+    if r.retry_later:
+        raise SiteUnavailable(f"{posting.company} – {posting.title}: {r.retry_later}")
     if r.method == "failed":
         log.info(
             "no usable description (%d chars) for %s – %s: plain %s, browser %s",
