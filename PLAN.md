@@ -188,6 +188,7 @@ On hosts in `PAGE_TEXT_FIRST_HOSTS` the order is swapped (Oracle: its JSON-LD ca
 
 - One browser and one session for the whole run, started only when first needed, closed with `describe.close()` at the end. Keeping the session keeps cookies, so a passed bot check carries over to the next page from that site.
 - Hosts in `NO_PLAIN_HOSTS` skip the plain download and go straight to the browser (Workday: its plain download always gets a Cloudflare bot check or an empty page).
+- Some careers pages show the job inside an embedded job-site window (an iframe, e.g. `?gh_jid=` Greenhouse links). The browser also reads embedded windows from hosts in `EMBEDDED_JOB_HOSTS` (never videos, cookie popups or chat widgets) and prefers them to the outer page. For links with a parameter in `EMBED_PARAMS`, only JSON-LD counts from the plain download, since the outer page's text is usually menus or a cookie banner.
 - Hosts in `DESCRIPTION_SELECTORS` name the element that holds the description; the browser stops waiting as soon as it appears (Workday). Other sites wait until the page goes quiet, at most 15 s.
 - Bot checks are never disguised around. iCIMS on `*.icims.com` shows a CAPTCHA to automated browsers (about 5% of postings); those end as `failed`.
 - If neither way is enough even with the browser, `fetch_method` is `failed` and the posting isn't scored; it goes to the "couldn't fetch posting" channel (Steps 4 and 6). Page problems never raise; only bugs, or a browser that can't start, do.

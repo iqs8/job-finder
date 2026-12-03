@@ -92,12 +92,51 @@ PAGE_TEXT_FIRST_HOSTS = (
 )
 
 
+# Job-site hosts whose pages companies embed in their own careers page (an iframe:
+# a page inside a page). The browser reads an embedded window only if it comes
+# from one of these, and then prefers it to the outer page. Other embedded windows
+# (videos, cookie popups, chat widgets, maps) are ignored.
+EMBEDDED_JOB_HOSTS = (
+    "greenhouse.io",  # ?gh_jid= links (Gruve, Rubrik, X…)
+    "lever.co",
+    "ashbyhq.com",
+    "myworkdayjobs.com",
+    "icims.com",
+    "smartrecruiters.com",
+    "workable.com",
+    "jobvite.com",
+    "bamboohr.com",
+    "applytojob.com",
+)
+
+
 def _host(url: str) -> str:
     return urlsplit(url).hostname or ""
 
 
+def _is_embedded_job_host(url: str) -> bool:
+    host = _host(url)
+    return any(host == h or host.endswith("." + h) for h in EMBEDDED_JOB_HOSTS)
+
+
+# Link parameters that mean the job is shown in an embedded window on the company's
+# own page. The plain download can't see that window, and the outer page's text can
+# pass the length check while being only menus (DeciBio) or a cookie banner (Gruve).
+# So from the plain download only JSON-LD counts (Formlabs has it); otherwise the
+# browser reads the embedded window. Not skipping plain altogether: Formlabs'
+# embedded window is only the application form, its JSON-LD has the job.
+EMBED_PARAMS = (
+    "gh_jid",  # Greenhouse job embedded in a company's careers page
+)
+
+
 def _skips_plain(url: str) -> bool:
     return _host(url).endswith(NO_PLAIN_HOSTS)
+
+
+def _is_embed_link(url: str) -> bool:
+    params = {k for k, _ in parse_qsl(urlsplit(url).query)}
+    return any(p in params for p in EMBED_PARAMS)
 
 
 def _description_selector(url: str) -> str | None:
@@ -130,6 +169,7 @@ class PageResult:
     rendered_html: str | None = None
     rendered: Reading = field(default_factory=Reading)
     rendered_error: str | None = None
+    rendered_frame: str | None = None  # embedded window the text came from, if any
 
 
 # ---------- Which page to fetch ----------
@@ -345,8 +385,9 @@ def _skip_heavy(route: Route) -> None:
         route.continue_()
 
 
-def _fetch_rendered(url: str) -> str:
-    """Load the page in the browser, let its JavaScript run, and return the HTML."""
+def _fetch_rendered(url: str) -> tuple[str, list[tuple[str, str]]]:
+    """Load the page in the browser, let its JavaScript run, and return its HTML,
+    plus (url, HTML) for each embedded window from a job-site host."""
     context = _get_context()
     _wait_turn()
     page = context.new_page()
@@ -365,7 +406,14 @@ def _fetch_rendered(url: str) -> str:
             # Some pages never go quiet, or the description never shows (a closed
             # job, a bot check). Use what's there.
             log.debug("gave up waiting, using what loaded: %s", url)
-        return page.content()
+        frames = []
+        for frame in page.frames[1:]:  # [0] is the page itself
+            if _is_embedded_job_host(frame.url):
+                try:
+                    frames.append((frame.url, frame.content()))
+                except PlaywrightError:  # the window went away while we read it
+                    log.debug("couldn't read embedded window %s", frame.url)
+        return page.content(), frames
     finally:
         page.close()
 
@@ -404,6 +452,8 @@ def fetch_url(url: str, use_browser: bool = True) -> PageResult:
             # OSError: timeouts and dropped connections.
             r.plain_error = f"{type(err).__name__}: {str(err)[:200]}"
 
+    if r.plain.enough and r.plain.source == "trafilatura" and _is_embed_link(page_url):
+        r.plain.enough = False  # the outer page's text, not the embedded job (EMBED_PARAMS)
     if r.plain.enough:
         r.text, r.source, r.method = r.plain.text, r.plain.source, "plain"
         return r
@@ -412,15 +462,23 @@ def fetch_url(url: str, use_browser: bool = True) -> PageResult:
     gone = r.plain_error in {"HTTP 404", "HTTP 410"}
     if use_browser and not gone:
         try:
-            r.rendered_html = _fetch_rendered(page_url)
+            r.rendered_html, frames = _fetch_rendered(page_url)
             r.rendered = read_description(r.rendered_html, page_url)
+            # The job inside an embedded job-site window beats the outer page,
+            # which may only be the company's cookie banner and marketing (Gruve).
+            for frame_url, frame_html in frames:
+                reading = read_description(frame_html, frame_url)
+                if reading.enough:
+                    r.rendered, r.rendered_html, r.rendered_frame = reading, frame_html, frame_url
+                    break
         except PlaywrightError as err:
             r.rendered_error = f"{type(err).__name__}: {str(err).splitlines()[0]}"
         if r.rendered.enough:
             r.text, r.source, r.method = r.rendered.text, r.rendered.source, "playwright"
             return r
 
-    # Neither was enough: still score it, with the longer text (maybe empty).
+    # Neither was enough: fetch_method "failed". The text is kept for fetch-test;
+    # run() doesn't score it (PLAN.md Step 4).
     best = max(r.plain, r.rendered, key=lambda reading: len(reading.text))
     r.text, r.source = best.text, best.source
     return r

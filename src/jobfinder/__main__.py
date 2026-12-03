@@ -122,6 +122,8 @@ def fetch_test(urls_file: Path | None, from_db: int | None, use_browser: bool) -
             print(f"  plain:   {plain}")
             if r.rendered_html is not None or r.rendered_error:
                 print(f"  browser: {r.rendered_error or _reading(r.rendered)}")
+                if r.rendered_frame:
+                    print(f"  (read from an embedded window: {r.rendered_frame[:100]})")
             print(f"  → {r.method}, {len(r.text)} chars from {r.source or 'nothing'}, {seconds[-1]:.1f} s")
             preview = " ".join(r.text[:300].split())
             print(f"  {preview or '(no text)'}")

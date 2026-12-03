@@ -137,6 +137,57 @@ def test_broken_download_is_failed_not_a_crash(monkeypatch: pytest.MonkeyPatch, 
     assert r.method == "failed" and r.text == "" and r.plain_error
 
 
+# ---------- Which links skip the plain download / which embedded windows count ----------
+
+
+def test_skips_plain_only_for_workday() -> None:
+    assert describe._skips_plain("https://roche.wd3.myworkdayjobs.com/roche-ext/job/Basel/X_1")
+    assert not describe._skips_plain("https://www.decibio.com/careers/open-positions?gh_jid=8961111002")
+    assert not describe._skips_plain("https://job-boards.greenhouse.io/affirm/jobs/8221921003")
+
+
+def _fake_plain(monkeypatch: pytest.MonkeyPatch, html: str) -> None:
+    monkeypatch.setattr(describe, "_fetch_plain", lambda url: html)
+
+
+# Distinct paragraphs: trafilatura drops repeated ones.
+MENUS = (
+    "<html><body><article>"
+    + "".join(f"<p>Menu section {i}: our services, industries and team, number {i}.</p>" for i in range(40))
+    + "</article></body></html>"
+)
+
+
+def test_embed_link_does_not_trust_outer_page_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DeciBio: the outer page's text is long enough but only menus, so it isn't used."""
+    _fake_plain(monkeypatch, MENUS)
+    r = describe.fetch_url("https://www.decibio.com/careers/open-positions?gh_jid=8961111002", use_browser=False)
+    assert r.method == "failed"
+    r = describe.fetch_url("https://www.decibio.com/careers/open-positions", use_browser=False)
+    assert r.method == "plain"  # the same page without ?gh_jid= is trusted as usual
+
+
+def test_embed_link_still_trusts_jsonld(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Formlabs: the plain page's JSON-LD has the job; its embedded window is only the form."""
+    _fake_plain(monkeypatch, _page({"@type": "JobPosting", "description": "Build 3D printers. " * 30}))
+    r = describe.fetch_url("https://careers.formlabs.com/job/8327414/apply?gh_jid=8327414", use_browser=False)
+    assert r.method == "plain" and r.source == "json-ld"
+
+
+@pytest.mark.parametrize(
+    ("frame", "counts"),
+    [
+        ("https://job-boards.greenhouse.io/embed/job_app?for=gruve&token=5496454008", True),
+        ("https://jobs.lever.co/veeva/7272b636", True),
+        ("https://www.youtube.com/embed/abc", False),
+        ("https://cdn.cookielaw.org/consent/123", False),
+        ("https://notgreenhouse.io/x", False),  # only the real host or its subdomains
+    ],
+)
+def test_only_job_site_windows_count(frame: str, counts: bool) -> None:
+    assert describe._is_embedded_job_host(frame) is counts
+
+
 # ---------- posting_page_url ----------
 
 
