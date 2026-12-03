@@ -175,8 +175,10 @@ Files: `describe.py`, `db.py` (`to_process()`).
 
 **Reading a page, best first** (`read_description()`, the same for a plain download and a rendered page):
 
-1. **JSON-LD.** Many job pages include a hidden `JobPosting` block of structured data for Google Jobs. Its `description` field is the company's own description (HTML, turned into plain text). Enough at **300** characters.
+1. **JSON-LD.** Many job pages include a hidden `JobPosting` block of structured data for Google Jobs. Its `description` field is the company's own description (HTML, turned into plain text), followed by the standard's other text fields (`responsibilities`, `qualifications`, `skills`, `educationRequirements`, `experienceRequirements`, `jobBenefits`) under headings, unless they're already inside the description. Enough at **300** characters.
 2. **trafilatura** (a Python library that pulls the main text out of a page). Enough at **1,000** characters: its wrong guesses (banners, a CAPTCHA page, part of the page) were all under ~800 in testing, real descriptions 2,000+. Text that's a JSON blob counts as none.
+
+On hosts in `PAGE_TEXT_FIRST_HOSTS` the order is swapped (Oracle: its JSON-LD can stop before the qualifications). Elsewhere JSON-LD stays first: on 121 saved pages, trafilatura-first gave part of the description on 6 and mixed "Similar jobs" lists into 36.
 
 **3a. Fetch test, no DB.** Add `jobfinder fetch-test urls.txt` (and `--no-browser`). For each URL, print the length, where the text came from (JSON-LD or trafilatura), the first ~300 characters and the time taken. Save the raw HTML and text to `data/fetch-test/`, and print a summary table. Use URLs covering Workday (RBC), Greenhouse, Lever, Ashby, iCIMS, Oracle, Workable and company-built pages like jobs.rbc.com.
 
@@ -188,7 +190,7 @@ Files: `describe.py`, `db.py` (`to_process()`).
 - Hosts in `NO_PLAIN_HOSTS` skip the plain download and go straight to the browser (Workday: its plain download always gets a Cloudflare bot check or an empty page).
 - Hosts in `DESCRIPTION_SELECTORS` name the element that holds the description; the browser stops waiting as soon as it appears (Workday). Other sites wait until the page goes quiet, at most 15 s.
 - Bot checks are never disguised around. iCIMS on `*.icims.com` shows a CAPTCHA to automated browsers (about 5% of postings); those end as `failed`.
-- If neither way is enough even with the browser, `fetch_method` is `failed`, and the posting is still scored with the longest text found (title, company and location at least). Page problems never raise; only bugs, or a browser that can't start, do.
+- If neither way is enough even with the browser, `fetch_method` is `failed` and the posting isn't scored; it goes to the "couldn't fetch posting" channel (Steps 4 and 6). Page problems never raise; only bugs, or a browser that can't start, do.
 
 Measured Dec 2, 2026 on 20 real postings: 12 plain, 8 browser, 0 failed; the text came from JSON-LD for 18. Workday takes about 3 s per posting in the browser.
 
@@ -211,14 +213,27 @@ Fill in `config.yaml` and `config.py`. `config.yaml` has one `user:` section (on
 - `experience_level` (intern, new grad, or experienced)
 - `eligibility_flags` (clearance required, US citizenship required, no sponsorship, TN mentioned), kept separate from the score. TN mentioned is only shown on the Discord post; it doesn't affect the score or pings
 - `reason` (one line)
+- `description_status` (`ok`, `closed`, `too_little` or `not_a_job_page`; see below)
 
 Put the resume and preferences in the cached part of the prompt. Apply the user's no-sponsorship penalty to the score after the model returns. The answer is returned in memory and passed to Discord (Step 6); only `score` and `experience_level` are saved, once the posting is sent. This DB holds one user's scores; anyone else runs their own copy.
 
-Also ask the model whether the text is a real job description, not a cookie page, a "job closed" page or a login wall. Decide in this step how to record it (probably its own column, since it's a different thing from how the page was fetched: a Playwright page can still be a login wall) and whether closed jobs get posted. Adding a column only costs deleting the DB, which is free before Step 6.
+**Is the text really the job?** A page can be fetched fine and still not be the posting (Gruve's page read as its cookie banner). So the JSON also has `description_status`, one of:
+
+| Value | Meaning | Where it goes (Step 6) |
+|---|---|---|
+| `ok` | a real job description | the main forum, as usual |
+| `closed` | the page says the job is closed or no longer accepting applications | nowhere: logged and skipped |
+| `too_little` | only a line or two about the job | the "couldn't read posting" channel |
+| `not_a_job_page` | a cookie, login, error or CAPTCHA page, or some other page | the "couldn't read posting" channel |
+
+The prompt says: if the page says the job is closed, answer `closed` even if it's short (a closed page usually is), so closed jobs don't land in the "couldn't read" channel. Anything but `ok` doesn't go to the main forum: `too_little` and `not_a_job_page` mean the scraper or the site is off and you want to look; `closed` is expected now and then (Simplify can add a posting days late, and a fresh DB fetches a week of backlog), so it's quiet.
+
+**No description at all** (`fetch_method = failed`: a bot check like iCIMS's CAPTCHA or Tesla's "Access Denied", or a dead page): `score()` isn't called. Scoring on title, company and location alone isn't worth it. The posting goes to the "couldn't fetch posting" channel instead (Step 6).
 
 **Done when:**
 
 - [ ] Invalid JSON is retried once, then logged and skipped.
+- [ ] A cookie page (Gruve's saved text) comes back `not_a_job_page`, a closed Workday page `closed`, and a normal posting `ok`.
 - [ ] The run prints the token count and estimated cost.
 - [ ] The API key loads from `.env`, and `.env` isn't in git.
 
@@ -236,6 +251,18 @@ Files: `discord.py`, `db.py` (`mark_sent()`).
 
 **Task:** Write `discord.post(posting, result)`. Post every scored posting, not only matches, to the user's forum-channel webhook with `thread_name` = "Company – Title (score)". The message body has the score, reason, location, eligibility flags and the link. Add forum tags with `applied_tags` (create the tags in the channel first): `match` or `below threshold`, the source, `no sponsorship` and `clearance`. Filtering the forum by the `match` tag then shows only matches. Ping (`<@USER_ID>` with `allowed_mentions`) only on `match`, and never for postings flagged clearance or citizenship required. Respect Discord rate limits: stay under 5 posts per 2 seconds and honor `429 retry_after`. After a successful post, `db.mark_sent()` saves `fetch_method`, `score`, `experience_level` and the `sent_to_discord_at` time on `postings` (empty means not sent yet), so nothing gets posted twice.
 
+**Where each posting goes.** Only real descriptions reach the main forum. Each channel has its own webhook, all in `.env`:
+
+| Case | Channel | Message | Ping |
+|---|---|---|---|
+| Scored, `description_status = ok` | main forum (as above) | score, reason, flags, link | on `match` |
+| Scored, `too_little` or `not_a_job_page` | "couldn't read posting": the scraper or the site is off | company, title, link, `fetch_method`, the model's reason, the first ~300 characters we got | no |
+| `closed` | none: logged, and marked done (`attempts = 3`, `last_error = closed`) so it isn't redone | – | – |
+| `fetch_method = failed` (not scored) | "couldn't fetch posting": blocked or dead page | company, title, location, link, why it failed (e.g. `HTTP 403`, CAPTCHA) | no |
+| Pipeline problems (Step 7) | alerts | collector errors, a posting failing 3 times, a bad API key | no |
+
+Postings sent to either "couldn't" channel are marked sent like any other (with `score` empty when not scored), so they aren't posted twice. Channel names are up to you; only the webhook URLs matter to the code.
+
 **Done when:**
 
 - [ ] Test posts show up as forum threads with the right tags.
@@ -243,6 +270,7 @@ Files: `discord.py`, `db.py` (`mark_sent()`).
 - [ ] Matches ping you and everything else doesn't.
 - [ ] A high-scoring posting flagged clearance posts but doesn't ping.
 - [ ] Re-running doesn't post duplicates.
+- [ ] A `not_a_job_page` posting goes to the "couldn't read posting" channel, an iCIMS posting to "couldn't fetch posting", a `closed` one nowhere, and none of them to the main forum.
 
 ### Step 7: Run on a schedule on the laptop
 
@@ -257,7 +285,9 @@ Files: `__main__.py`, `db.py` (recording failures).
 | The posting is broken | describe crashes on the page; bad JSON twice; a Discord or LLM `400` (invalid post, prompt too long) | `attempts` +1 and `last_error` set. When `attempts` goes from 2 to 3, send one notice to the alerts webhook; after that `to_process()` skips it and nothing more is sent |
 | A service is down | Discord or the LLM API unreachable, `5xx`, `429` | Not counted; it waits for the next run. Each run re-scores waiting postings until it's back, a few cents per outage |
 | Our setup is broken | `401` / `403`: bad API key or webhook | Not counted (it would use up every posting's attempts within an hour). One alert, not one per run |
-| No usable description | text too short even after Playwright | Not a failure: scored and posted anyway, with `fetch_method = failed` |
+| No description at all | `fetch_method = failed`: bot check, dead page, text too short even after Playwright | Not a failure: not scored, sent to the "couldn't fetch posting" channel and marked sent (Step 6) |
+| Not really the job | the model says `too_little` or `not_a_job_page` | Not a failure: sent to the "couldn't read posting" channel and marked sent (Step 6) |
+| Job closed | the model says `closed` | Not a failure: nothing sent; `attempts = 3` and `last_error = closed` straight away, with no alert, so it isn't redone |
 
 To retry a skipped posting after reviewing it, set its `attempts` back to 0. Put the command in `docs/runbook.md`. A skipped posting also stops mattering once it's more than 7 days old.
 

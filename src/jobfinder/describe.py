@@ -21,6 +21,7 @@ the run, so call close() at the end.
 """
 
 import html as html_lib
+import http.client
 import json
 import logging
 import re
@@ -82,6 +83,13 @@ NO_PLAIN_HOSTS = (
 DESCRIPTION_SELECTORS = {
     ".myworkdayjobs.com": '[data-automation-id="jobPostingDescription"]',  # Workday
 }
+
+
+# Hosts whose JSON-LD description is often incomplete: read the page text
+# (trafilatura) first there, and JSON-LD only if that's not enough.
+PAGE_TEXT_FIRST_HOSTS = (
+    ".oraclecloud.com",  # Oracle: JSON-LD can stop before the qualifications
+)
 
 
 def _host(url: str) -> str:
@@ -192,28 +200,76 @@ def _html_to_text(fragment: str) -> str:
     return re.sub(r"\n\n+(?=- )", "\n", text).strip()  # no blank line between list items
 
 
+# Besides `description`, the schema.org JobPosting standard has these text fields.
+# Some sites (Workable, Oracle) keep `description` short and put the requirements
+# here, so they're added after it, each under its own heading.
+JSONLD_SECTIONS = {
+    "responsibilities": "Responsibilities",
+    "qualifications": "Qualifications",
+    "skills": "Skills",
+    "educationRequirements": "Education",
+    "experienceRequirements": "Experience",
+    "jobBenefits": "Benefits",
+}
+
+
+def _field_text(value: object) -> str:
+    """One JobPosting field as plain text. Usually an HTML string; sometimes a list,
+    or an object like {"credentialCategory": "bachelor degree"}."""
+    if isinstance(value, str):
+        return _html_to_text(value)
+    if isinstance(value, list):
+        return "\n".join(t for item in value if (t := _field_text(item)))
+    if isinstance(value, dict):
+        for key in ("description", "name", "credentialCategory"):
+            if isinstance(value.get(key), str):
+                return _html_to_text(value[key])
+        if (months := value.get("monthsOfExperience")) is not None:
+            return f"{months} months of experience"
+    return ""
+
+
+def _squash(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.lower()))
+
+
+def _jobposting_text(posting: dict) -> str:
+    """The description plus every extra section the posting has. A section already
+    contained in the description (some sites repeat it) isn't added again."""
+    parts = [_field_text(posting.get("description"))]
+    for field_name, heading in JSONLD_SECTIONS.items():
+        text = _field_text(posting.get(field_name))
+        if text and _squash(text) not in _squash("\n".join(parts)):
+            parts.append(f"{heading}:\n{text}")
+    return "\n\n".join(p for p in parts if p)
+
+
 def jsonld_description(html: str) -> str:
-    """The description from the page's JobPosting JSON-LD block, as plain text.
-    Empty string if the page has none. The field is always called `description`:
-    it's the schema.org standard Google Jobs reads."""
+    """The job text from the page's JobPosting JSON-LD block (the schema.org standard
+    Google Jobs reads), as plain text: `description`, then any of the extra sections
+    in JSONLD_SECTIONS. Empty string if the page has none."""
     for block in _JSONLD_BLOCKS.findall(html):
         try:
             data = json.loads(block, strict=False)  # strict=False: allow raw newlines in strings
         except ValueError:
             continue
         posting = _find_jobposting(data)
-        if posting and isinstance(posting.get("description"), str):
-            return _html_to_text(posting["description"])
+        if posting and (text := _jobposting_text(posting)):
+            return text
     return ""
 
 
 def read_description(html: str, url: str | None = None) -> Reading:
-    """Read the description from a page's HTML: JSON-LD first, then trafilatura.
-    If neither is long enough, return the longer one, marked not enough."""
+    """Read the description from a page's HTML: JSON-LD first, then trafilatura
+    (the other way round on hosts in PAGE_TEXT_FIRST_HOSTS). If neither is long
+    enough, return the longer one, marked not enough."""
     from_jsonld = jsonld_description(html)
+    from_page = extract(html, url)
+    page_first = url is not None and _host(url).endswith(PAGE_TEXT_FIRST_HOSTS)
+    if page_first and len(from_page) >= MIN_CHARS_EXTRACTED:
+        return Reading(from_page, "trafilatura", enough=True)
     if len(from_jsonld) >= MIN_CHARS_JSONLD:
         return Reading(from_jsonld, "json-ld", enough=True)
-    from_page = extract(html, url)
     if len(from_page) >= MIN_CHARS_EXTRACTED:
         return Reading(from_page, "trafilatura", enough=True)
     if not from_jsonld and not from_page:
@@ -240,7 +296,10 @@ def _fetch_plain(url: str) -> str:
     with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
         body = resp.read(MAX_BYTES)
         charset = resp.headers.get_content_charset() or "utf-8"
-    return body.decode(charset, errors="replace")
+    try:
+        return body.decode(charset, errors="replace")
+    except LookupError:  # the page names a character set Python doesn't know
+        return body.decode("utf-8", errors="replace")
 
 
 def extract(html: str, url: str | None = None) -> str:
@@ -339,8 +398,11 @@ def fetch_url(url: str, use_browser: bool = True) -> PageResult:
             r.plain = read_description(r.plain_html, page_url)
         except urllib.error.HTTPError as err:
             r.plain_error = f"HTTP {err.code}"
-        except (urllib.error.URLError, TimeoutError, OSError) as err:
-            r.plain_error = f"{type(err).__name__}: {err}"
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as err:
+            # URLError: unreachable. HTTPException: the site broke the HTTP exchange,
+            # e.g. cut the page off partway (IncompleteRead, seen on TikTok).
+            # OSError: timeouts and dropped connections.
+            r.plain_error = f"{type(err).__name__}: {str(err)[:200]}"
 
     if r.plain.enough:
         r.text, r.source, r.method = r.plain.text, r.plain.source, "plain"

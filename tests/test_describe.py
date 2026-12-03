@@ -5,11 +5,14 @@ The fixtures are the JSON-LD blocks cut out of real pages (the full pages are
 80-570 KB). Garmin's also has the store banner trafilatura mistook for the job.
 """
 
+import http.client
 import json
+import urllib.error
 from pathlib import Path
 
 import pytest
 
+from jobfinder import describe
 from jobfinder.describe import (
     MIN_CHARS_EXTRACTED,
     jsonld_description,
@@ -20,6 +23,7 @@ from jobfinder.describe import (
 FIXTURES = Path(__file__).parent / "fixtures"
 GARMIN = (FIXTURES / "jsonld_garmin.html").read_text()
 ASHBY = (FIXTURES / "jsonld_ashby.html").read_text()
+WORKABLE = (FIXTURES / "jsonld_workable.html").read_text()
 
 
 def _page(data: object) -> str:
@@ -66,6 +70,38 @@ def test_no_or_broken_jsonld_gives_nothing() -> None:
     assert jsonld_description(_page({"@type": "Organization", "description": "A company."})) == ""
 
 
+def test_extra_sections_are_added_with_headings() -> None:
+    text = jsonld_description(_page({
+        "@type": "JobPosting",
+        "description": "<p>Build tools.</p>",
+        "qualifications": "<ul><li>Python</li><li>SQL</li></ul>",
+        "educationRequirements": {"@type": "EducationalOccupationalCredential", "credentialCategory": "bachelor degree"},
+        "experienceRequirements": {"monthsOfExperience": 0},
+        "jobBenefits": ["Health", "<b>Pension</b>"],
+    }))
+    assert text == (
+        "Build tools.\n\nQualifications:\n- Python\n- SQL\n\nEducation:\nbachelor degree"
+        "\n\nExperience:\n0 months of experience\n\nBenefits:\nHealth\nPension"
+    )
+
+
+def test_sections_already_in_the_description_are_not_repeated() -> None:
+    """Real Workable block: responsibilities, qualifications and benefits are all
+    also inside its description, so nothing is added twice."""
+    text = jsonld_description(WORKABLE)
+    assert "BS in Computer Science" in text and "Salary range" in text
+    assert text.count("BS in Computer Science") == 1
+    assert "\nQualifications:\n" not in text and "\nBenefits:\n" not in text
+
+
+def test_page_text_first_on_hosts_with_incomplete_jsonld() -> None:
+    jsonld = {"@type": "JobPosting", "description": "Duties only. " * 40}  # ~520 chars: enough
+    article = "<article>" + "<p>Duties and the qualifications too, all of it here.</p>" * 30 + "</article>"
+    html = _page(jsonld).replace("</html>", f"<body>{article}</body></html>")
+    assert read_description(html, "https://hdhl.fa.us6.oraclecloud.com/job/1").source == "trafilatura"
+    assert read_description(html, "https://jobs.lever.co/x/1").source == "json-ld"
+
+
 def test_short_jsonld_falls_back_to_trafilatura() -> None:
     """A short JSON-LD description isn't enough; with no better page text it's still
     returned, marked not enough, so the browser gets a turn."""
@@ -77,6 +113,28 @@ def test_page_text_needs_the_higher_limit() -> None:
     body = "<p>" + "word " * 150 + "</p>"  # ~750 chars: enough for JSON-LD, not for trafilatura
     r = read_description(f"<html><body><article>{body}</article></body></html>")
     assert len(r.text) < MIN_CHARS_EXTRACTED and not r.enough
+
+
+# ---------- A broken download never stops the run ----------
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        http.client.IncompleteRead(b"<html>half a page"),  # the site cut the page off (TikTok)
+        http.client.RemoteDisconnected("closed"),  # the site hung up
+        urllib.error.URLError("no such host"),  # unreachable
+        TimeoutError("timed out"),
+        urllib.error.HTTPError("https://x", 503, "down", {}, None),  # type: ignore[arg-type]
+    ],
+)
+def test_broken_download_is_failed_not_a_crash(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    def broken(url: str) -> str:
+        raise error
+
+    monkeypatch.setattr(describe, "_fetch_plain", broken)
+    r = describe.fetch_url("https://example.com/job/1", use_browser=False)
+    assert r.method == "failed" and r.text == "" and r.plain_error
 
 
 # ---------- posting_page_url ----------
