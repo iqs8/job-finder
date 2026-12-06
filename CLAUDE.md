@@ -22,7 +22,7 @@ def run():
     for fetch in COLLECTORS:
         db.save_new(fetch())      # collector: download + clean; db: save unseen postings
     for posting in db.to_process():          # last 7 days, not sent yet, attempts < 3
-        text, method = describe.fetch(posting)  # description (in memory only) + fetch_method
+        text, method = get_posting_text.fetch(posting)  # description (in memory only) + fetch_method
         result = score.score(posting, text)     # LLM answer, in memory only
         discord.post(posting, result)
         db.mark_sent(posting, method, result)   # saves fetch_method, score, experience_level, sent time
@@ -39,9 +39,13 @@ I want to stay in the loop and understand what gets built. For every step:
 3. **Go.** Only start writing code when I say go.
 4. **Verify.** Tell me exactly what to run (`--dry-run` first) and what good output looks like. The step is done when its **Done when** list passes.
 5. **Notes.** Write session notes (see Docs below).
-6. **Commit.** Only when I ask.
+6. **Commit.** Only when I ask. Messages start with the step, e.g. `step 3: add Playwright fallback`. Work outside a step starts with `docs:` (docs only) or `chore:` (setup, tooling, cleanup).
 
 Only work on the step I name. Later steps in `PLAN.md` are context, not tasks. LATER.md holds parked ideas: ignore it unless I move one into the plan. If something doesn't match the plan, stop and tell me instead of working around it.
+
+## Writing
+
+Write everything in simple, plain English: docs, `PLAN.md`, code comments, docstrings, and replies to me. Use short sentences and everyday words. If a technical term is needed, explain it the first time. If something can be said more simply, say it more simply.
 
 ## Code conventions
 
@@ -52,6 +56,9 @@ Only work on the step I name. Later steps in `PLAN.md` are context, not tasks. L
 - Secrets (API key, webhook URLs) only in `.env`. Everything else in `config.yaml`.
 - Be polite to sites: timeouts, delays between requests, a real User-Agent. Don't scrape LinkedIn or simplify.jobs.
 - Tests use saved copies of real data, not live requests.
+- Every module in `src/jobfinder/` starts with a docstring saying what the file is for, its main design choices and why. Keep it current when the file changes.
+- Every number we hardcode has a comment explaining why we chose it.
+- Every command function (in `__main__.py` and `dev_commands.py`) has a docstring that says what it does, which command runs it, which step it belongs to, what it prints, and whether it saves anything.
 
 ## Docs
 

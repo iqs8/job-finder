@@ -1,4 +1,25 @@
-"""Collector for Simplify's listings.json."""
+"""Collector for Simplify's listings.json: gets the newest postings as Postings.
+
+fetch() is the only function the rest of the program needs. Each run it:
+
+1. Asks GitHub whether the file changed since last time, by sending the ETag (the
+   file's fingerprint) saved in the DB's `etags` table (its own small table, one row
+   per file; not the `postings` table). If it hasn't changed, it stops: nothing is
+   downloaded, and it returns [].
+2. Downloads only the end of the file, where Simplify adds new postings, never the
+   whole file (it's many MB). The cut-off chunk is cleaned into valid JSON.
+3. Makes sure the chunk was big enough (the overlap check): its start should hold
+   postings we already have. If it doesn't, more was added since the last run than
+   fits in the chunk (say, the laptop was off for days), so it downloads a bigger one
+   instead. This is a check for missed postings, not for new ones.
+4. Returns every open posting in the chunk (~350) as a list of Postings, each with its
+   link normalized (the dedupe key). It doesn't sort out which ones are new:
+   db.save_new() takes this list, saves the ones not already in the `postings` table,
+   and returns those.
+
+GitHub gets an honest User-Agent that says this is a script; only job sites get a
+browser one (see get_posting_text.py). Full reasoning in PLAN.md Steps 1 and 2.
+"""
 
 import json
 import logging
@@ -18,9 +39,19 @@ log = logging.getLogger(__name__)
 URL = "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/dev/.github/scripts/listings.json"
 SOURCE = "simplify"
 
-CHUNK_BYTES = 300_000  # ~400 postings, about a week of additions
-RETRY_CHUNK_BYTES = 1_000_000  # used if the first chunk fails to parse or doesn't overlap
-MIN_OVERLAP = 3  # known postings needed in a chunk's oldest part; see _overlaps()
+# How much of the end of the file to download: ~400 postings, about a week of
+# additions. Smaller would make the overlap check fail and retry more often; bigger
+# downloads more on every run for nothing.
+CHUNK_BYTES = 300_000
+# The bigger retry, used if the first chunk doesn't parse or doesn't overlap:
+# ~1,300 postings, 3-4 weeks of the file. Covers the laptop being off for a long time
+# or a bulk import, and is still a small download.
+RETRY_CHUNK_BYTES = 1_000_000
+# Known postings needed in a chunk's oldest part. A real overlap matches ~90; postings
+# Simplify moved to the end match 1 or 2. So 3 tells them apart. See _overlaps().
+MIN_OVERLAP = 3
+# Judgment call, not measured: GitHub normally answers in under a second, so this
+# only trips when it's really stuck.
 TIMEOUT_SECONDS = 30
 USER_AGENT = "jobfinder/0.1 (personal new-grad job alert script; python-urllib)"
 
@@ -151,6 +182,8 @@ def fetch_raw(chunk_bytes: int = CHUNK_BYTES, etag: str | None = None) -> Downlo
 
 
 def _bigger(chunk_bytes: int) -> int:
+    # At least double the first try, so the retry is always bigger, even when
+    # testing with a chunk bigger than RETRY_CHUNK_BYTES.
     return max(RETRY_CHUNK_BYTES, chunk_bytes * 2)
 
 
@@ -222,6 +255,9 @@ def fetch(chunk_bytes: int = CHUNK_BYTES, use_etag: bool = True) -> list[Posting
     log.info("downloaded %d bytes: %d entries in the chunk", dl.n_bytes, len(dl.raws))
 
     # Check the oldest quarter: does the chunk reach back to what we already have?
+    # Only a quarter (~110 entries in a 300 KB chunk): enough to hold the ~90 known
+    # postings of a normal overlap, while staying clear of the newest entries, where
+    # a posting Simplify moved to the end would fool the check (PLAN.md Step 2).
     if not _overlaps(dl.raws[: max(1, len(dl.raws) // 4)]):
         bigger = _bigger(chunk_bytes)
         log.warning(

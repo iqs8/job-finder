@@ -1,4 +1,4 @@
-"""Tests for describe: posting_page_url on real links from Simplify's file, and reading
+"""Tests for get_posting_text: posting_page_url on real links from Simplify's file, and reading
 the description from JSON-LD on saved real pages. No network.
 
 The fixtures are the JSON-LD blocks cut out of real pages (the full pages are
@@ -15,8 +15,8 @@ import pytest
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
-from jobfinder import describe
-from jobfinder.describe import (
+from jobfinder import get_posting_text
+from jobfinder.get_posting_text import (
     MIN_CHARS_EXTRACTED,
     jsonld_description,
     posting_page_url,
@@ -129,7 +129,7 @@ def _broken_plain(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     def broken(url: str) -> str:
         raise error
 
-    monkeypatch.setattr(describe, "_fetch_plain", broken)
+    monkeypatch.setattr(get_posting_text, "_fetch_plain", broken)
 
 
 @pytest.mark.parametrize(
@@ -148,7 +148,7 @@ def _broken_plain(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
 def test_site_down_for_now_means_retry_later(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     """Not a crash, and not given up on: the next run tries again."""
     _broken_plain(monkeypatch, error)
-    r = describe.fetch_url("https://example.com/job/1", use_browser=False)
+    r = get_posting_text.fetch_url("https://example.com/job/1", use_browser=False)
     assert r.retry_later and r.plain_error and r.text == ""
 
 
@@ -163,17 +163,17 @@ def test_site_down_for_now_means_retry_later(monkeypatch: pytest.MonkeyPatch, er
 )
 def test_blocked_or_gone_means_failed(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     _broken_plain(monkeypatch, error)
-    r = describe.fetch_url("https://example.com/job/1", use_browser=False)
+    r = get_posting_text.fetch_url("https://example.com/job/1", use_browser=False)
     assert r.method == "failed" and r.retry_later is None
 
 
 def test_fetch_raises_site_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     """fetch() (what run() calls) turns "retry later" into SiteUnavailable."""
-    down = describe.PageResult(url="https://example.com/job/1", text="", method="failed", retry_later="plain download: HTTP 503")
-    monkeypatch.setattr(describe, "fetch_url", lambda url: down)
-    posting = describe.Posting(source="simplify", company="Co", title="Dev", normalized_url="https://example.com/job/1")
-    with pytest.raises(describe.SiteUnavailable):
-        describe.fetch(posting)
+    down = get_posting_text.PageResult(url="https://example.com/job/1", text="", method="failed", retry_later="plain download: HTTP 503")
+    monkeypatch.setattr(get_posting_text, "fetch_url", lambda url: down)
+    posting = get_posting_text.Posting(source="simplify", company="Co", title="Dev", normalized_url="https://example.com/job/1")
+    with pytest.raises(get_posting_text.SiteUnavailable):
+        get_posting_text.fetch(posting)
 
 
 # ---------- The browser: broken setup stops the run, page problems don't ----------
@@ -187,16 +187,16 @@ def _browser_page(monkeypatch: pytest.MonkeyPatch, result: object, alive: bool =
     """Plain download blocked (403), so the browser runs and gives `result`
     (a (html, frames, status) tuple, or an exception to raise)."""
     _broken_plain(monkeypatch, _http_error(403))
-    monkeypatch.setattr(describe, "_get_context", lambda: _FakeContext())
-    monkeypatch.setattr(describe, "_browser_alive", lambda: alive)
-    monkeypatch.setattr(describe, "_shut_down_quietly", lambda: None)
+    monkeypatch.setattr(get_posting_text, "_get_context", lambda: _FakeContext())
+    monkeypatch.setattr(get_posting_text, "_browser_alive", lambda: alive)
+    monkeypatch.setattr(get_posting_text, "_shut_down_quietly", lambda: None)
 
     def rendered(url: str) -> object:
         if isinstance(result, Exception):
             raise result
         return result
 
-    monkeypatch.setattr(describe, "_fetch_rendered", rendered)
+    monkeypatch.setattr(get_posting_text, "_fetch_rendered", rendered)
 
 
 def test_browser_that_cannot_start_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -207,20 +207,20 @@ def test_browser_that_cannot_start_stops_the_run(monkeypatch: pytest.MonkeyPatch
         def start(self) -> None:
             raise PlaywrightError("Executable doesn't exist at /home/x/.cache/ms-playwright/chromium")
 
-    monkeypatch.setattr(describe, "sync_playwright", lambda: NoBrowser())
-    with pytest.raises(describe.BrowserUnavailable):
-        describe.fetch_url("https://example.com/job/1")
+    monkeypatch.setattr(get_posting_text, "sync_playwright", lambda: NoBrowser())
+    with pytest.raises(get_posting_text.BrowserUnavailable):
+        get_posting_text.fetch_url("https://example.com/job/1")
 
 
 def test_browser_crash_stops_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
     _browser_page(monkeypatch, PlaywrightError("Target page, context or browser has been closed"), alive=False)
-    with pytest.raises(describe.BrowserUnavailable):
-        describe.fetch_url("https://example.com/job/1")
+    with pytest.raises(get_posting_text.BrowserUnavailable):
+        get_posting_text.fetch_url("https://example.com/job/1")
 
 
 def test_page_that_never_loads_means_retry_later(monkeypatch: pytest.MonkeyPatch) -> None:
     _browser_page(monkeypatch, PlaywrightTimeout("Timeout 30000ms exceeded"))
-    r = describe.fetch_url("https://example.com/job/1")
+    r = get_posting_text.fetch_url("https://example.com/job/1")
     assert r.retry_later and r.method == "failed"
 
 
@@ -237,27 +237,27 @@ def test_page_that_never_loads_means_retry_later(monkeypatch: pytest.MonkeyPatch
 def test_browser_connection_errors_mean_retry_later(monkeypatch: pytest.MonkeyPatch, message: str) -> None:
     """The browser runs last, so its connection errors decide: down for now, not failed."""
     _browser_page(monkeypatch, PlaywrightError(message))
-    r = describe.fetch_url("https://example.com/job/1")
+    r = get_posting_text.fetch_url("https://example.com/job/1")
     assert r.retry_later and r.method == "failed"
 
 
 def test_page_error_with_browser_alive_means_failed(monkeypatch: pytest.MonkeyPatch) -> None:
     """The domain doesn't exist: gone, not down."""
     _browser_page(monkeypatch, PlaywrightError("net::ERR_NAME_NOT_RESOLVED at https://example.com/job/1"))
-    r = describe.fetch_url("https://example.com/job/1")
+    r = get_posting_text.fetch_url("https://example.com/job/1")
     assert r.method == "failed" and r.retry_later is None
 
 
 def test_browser_gets_503_means_retry_later(monkeypatch: pytest.MonkeyPatch) -> None:
     _browser_page(monkeypatch, ("<html><body>Service Unavailable</body></html>", [], 503))
-    r = describe.fetch_url("https://example.com/job/1")
+    r = get_posting_text.fetch_url("https://example.com/job/1")
     assert r.retry_later == "browser: HTTP 503"
 
 
 def test_browser_gets_captcha_means_failed(monkeypatch: pytest.MonkeyPatch) -> None:
     """The browser loaded a real page (a CAPTCHA, 200 or 403): that's an answer, not an outage."""
     _browser_page(monkeypatch, ("<html><body><p>Let's confirm you are human.</p></body></html>", [], 200))
-    r = describe.fetch_url("https://example.com/job/1")
+    r = get_posting_text.fetch_url("https://example.com/job/1")
     assert r.method == "failed" and r.retry_later is None
 
 
@@ -265,13 +265,13 @@ def test_browser_gets_captcha_means_failed(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_skips_plain_only_for_workday() -> None:
-    assert describe._skips_plain("https://roche.wd3.myworkdayjobs.com/roche-ext/job/Basel/X_1")
-    assert not describe._skips_plain("https://www.decibio.com/careers/open-positions?gh_jid=8961111002")
-    assert not describe._skips_plain("https://job-boards.greenhouse.io/affirm/jobs/8221921003")
+    assert get_posting_text._skips_plain("https://roche.wd3.myworkdayjobs.com/roche-ext/job/Basel/X_1")
+    assert not get_posting_text._skips_plain("https://www.decibio.com/careers/open-positions?gh_jid=8961111002")
+    assert not get_posting_text._skips_plain("https://job-boards.greenhouse.io/affirm/jobs/8221921003")
 
 
 def _fake_plain(monkeypatch: pytest.MonkeyPatch, html: str) -> None:
-    monkeypatch.setattr(describe, "_fetch_plain", lambda url: html)
+    monkeypatch.setattr(get_posting_text, "_fetch_plain", lambda url: html)
 
 
 # Distinct paragraphs: trafilatura drops repeated ones.
@@ -285,16 +285,16 @@ MENUS = (
 def test_embed_link_does_not_trust_outer_page_text(monkeypatch: pytest.MonkeyPatch) -> None:
     """DeciBio: the outer page's text is long enough but only menus, so it isn't used."""
     _fake_plain(monkeypatch, MENUS)
-    r = describe.fetch_url("https://www.decibio.com/careers/open-positions?gh_jid=8961111002", use_browser=False)
+    r = get_posting_text.fetch_url("https://www.decibio.com/careers/open-positions?gh_jid=8961111002", use_browser=False)
     assert r.method == "failed"
-    r = describe.fetch_url("https://www.decibio.com/careers/open-positions", use_browser=False)
+    r = get_posting_text.fetch_url("https://www.decibio.com/careers/open-positions", use_browser=False)
     assert r.method == "plain"  # the same page without ?gh_jid= is trusted as usual
 
 
 def test_embed_link_still_trusts_jsonld(monkeypatch: pytest.MonkeyPatch) -> None:
     """Formlabs: the plain page's JSON-LD has the job; its embedded window is only the form."""
     _fake_plain(monkeypatch, _page({"@type": "JobPosting", "description": "Build 3D printers. " * 30}))
-    r = describe.fetch_url("https://careers.formlabs.com/job/8327414/apply?gh_jid=8327414", use_browser=False)
+    r = get_posting_text.fetch_url("https://careers.formlabs.com/job/8327414/apply?gh_jid=8327414", use_browser=False)
     assert r.method == "plain" and r.source == "json-ld"
 
 
@@ -309,7 +309,7 @@ def test_embed_link_still_trusts_jsonld(monkeypatch: pytest.MonkeyPatch) -> None
     ],
 )
 def test_only_job_site_windows_count(frame: str, counts: bool) -> None:
-    assert describe._is_embedded_job_host(frame) is counts
+    assert get_posting_text._is_embedded_job_host(frame) is counts
 
 
 # ---------- posting_page_url ----------

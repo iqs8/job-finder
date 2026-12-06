@@ -1,8 +1,20 @@
-"""SQLite tables, save_new(), lookups for later stages.
+"""The SQLite database (data/jobfinder.db): its tables and every read and write.
 
-One connection per command: call open_db() first and close() at the end. The rest of
-the code calls the functions here without passing a connection around, so run() can
-stay `db.save_new(fetch())`.
+A toolbox: there's no single main function. Other files call these at different points:
+
+- every command: open_db() first, close() at the end
+- collectors (simplify.py): get_etag() / set_etag(), and has_source() / count_known()
+  for the overlap check
+- after collecting: save_new(), which saves the postings not seen before and returns them
+- to_process(): returns the postings to work on this run, each one getting its
+  description fetched, scored by the LLM and posted to Discord. A posting qualifies if
+  it was posted in the last 7 days, hasn't been sent yet, and hasn't failed 3 times;
+  oldest first. The reasons for these rules are in PLAN.md (Step 2 for the 7 days,
+  Step 7 for the failures).
+- not written yet: mark_sent() (Step 6) and recording failures (Step 7)
+
+One connection per command, kept in this file, so other code calls these functions
+without passing a connection around and run() can stay `db.save_new(fetch())`.
 
 Nothing is written to the file until save_new() commits. set_etag() doesn't commit on
 its own, so a collector's ETag is saved in the same commit as its postings: a crash
@@ -139,8 +151,11 @@ def save_new(postings: list[Posting]) -> list[Posting]:
     return new
 
 
-MAX_AGE_DAYS = 7  # only postings this new get processed
-MAX_ATTEMPTS = 3  # failures caused by the posting itself before it's skipped for good
+# Only postings this new get processed: I only apply to jobs about a week old or newer.
+MAX_AGE_DAYS = 7
+# Failures caused by the posting itself before it's skipped for good. One failure could
+# be bad luck and two a coincidence; three in a row means the posting itself is broken.
+MAX_ATTEMPTS = 3
 
 
 def _parse_date(text: str | None) -> datetime | None:

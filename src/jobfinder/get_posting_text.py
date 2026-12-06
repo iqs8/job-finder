@@ -8,7 +8,8 @@ description from it in two ways, best first:
 2. trafilatura's guess at the page's main text.
 
 If neither gives enough text (usually a page built with JavaScript), it loads the page
-in headless Chromium with Playwright and reads the rendered page the same two ways.
+in a real browser with no window (Chromium, driven by Playwright) and reads the
+finished page the same two ways.
 It returns the text and how it got it (fetch_method). The text is never stored: the
 caller passes it straight to scoring.
 
@@ -62,20 +63,36 @@ class BrowserUnavailable(RuntimeError):
     """The browser can't start, or has crashed. Our setup, not the posting: stop."""
 
 # Less text than this means we don't have the description yet (try the next way).
-# JSON-LD is the company's own description, so a short one is most likely a short
-# posting. trafilatura is guessing at the main text, and its wrong guesses (banners,
-# a CAPTCHA, part of the page) were all under ~800 chars in testing, while real
-# descriptions were 2,000+.
-MIN_CHARS_JSONLD = 300
+# These are minimums: when the text passes, all of it is kept.
+#
+# JSON-LD is the company's own description. Real ones were all 2,000+ chars in testing
+# (17 pages, Dec 5, 2026), so 300-500 chars would be a summary, not the full posting.
+# Not higher, so a real but short posting still counts. If a summary still gets
+# through, the LLM marks it `too_little` (Step 4) and we see it in Discord.
+MIN_CHARS_JSONLD = 500
+# trafilatura is guessing at the main text, and its wrong guesses (banners, a CAPTCHA,
+# part of the page) were all under ~800 chars in testing, while real descriptions
+# were 2,000+.
 MIN_CHARS_EXTRACTED = 1000
-TIMEOUT_SECONDS = 20  # plain download
-MAX_BYTES = 5_000_000  # a job page is never this big; stop reading if one is
-BROWSER_TIMEOUT_MS = 30_000  # loading the page in the browser
-SETTLE_MS = 15_000  # then wait at most this long for the page to stop loading things
-MIN_GAP_SECONDS = 3.0  # politeness: at least this long between two page requests
+# Plain download. Judgment call: job pages normally load in 1-3 s, so 20 s gives slow
+# sites a chance without one stuck page holding up the whole run.
+TIMEOUT_SECONDS = 20
+# Stop reading a page bigger than this. The biggest job page we've saved was 0.7 MB
+# (Microsoft); this only protects against a broken site sending something huge.
+MAX_BYTES = 5_000_000
+# Loading the page in the browser. Longer than the plain download because the browser
+# also loads scripts and images; Workday took about 3-5 s in testing.
+BROWSER_TIMEOUT_MS = 30_000
+# Then wait at most this long for the page to stop loading things. Some pages never
+# stop (ads, chat widgets), so after 15 s we read whatever is there.
+SETTLE_MS = 15_000
+# Politeness: at least this long between two page requests, so no site gets more than
+# about one request every 3 seconds from us.
+MIN_GAP_SECONDS = 3.0
 
 # Job sites often block anything that doesn't look like a browser, so job pages get a
 # normal Chrome User-Agent. (GitHub doesn't care: simplify.py sends an honest bot one.)
+# A recent Chrome version (131), because a very old one can look like a bot too.
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -534,6 +551,7 @@ def fetch_url(url: str, use_browser: bool = True) -> PageResult:
             # URLError: unreachable. HTTPException: the site broke the HTTP exchange,
             # e.g. cut the page off partway (IncompleteRead, seen on TikTok).
             # OSError: timeouts and dropped connections.
+            # Cut to 200 chars: some error messages are pages long.
             r.plain_error = f"{type(err).__name__}: {str(err)[:200]}"
             plain_temporary = _plain_error_is_temporary(err)
 

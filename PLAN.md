@@ -13,7 +13,7 @@ jobfinder/
 │   ├── readme_repo.py   # collector for README-table repos (Phase 2)
 │   ├── db.py            # SQLite tables, save_new(), lookups for later stages
 │   ├── config.py        # loads config.yaml + .env
-│   ├── describe.py      # gets each posting's description text
+│   ├── get_posting_text.py  # gets each posting's description text
 │   ├── score.py         # LLM scoring
 │   ├── prompt.md        # the scoring prompt
 │   └── discord.py       # forum posts, tags, pings
@@ -87,7 +87,7 @@ Files: `db.py`, `simplify.py`, `__main__.py`.
 | `experience_level` | text | worked out in Step 4, saved when sent | `intern`, `new grad` or `experienced` |
 | `sent_to_discord_at` | text | saved when sent (Step 6) | when it was posted to Discord, UTC. Empty = not sent yet |
 | `attempts` | integer, default 0 | Step 7, on a failure | how many runs failed on this posting because of the posting itself. At 3 it's skipped (see Step 7) |
-| `last_error` | text | Step 7, on a failure | the stage and what went wrong, e.g. `describe: page crashed`, `score: bad JSON twice`, `discord: 400 thread name too long` |
+| `last_error` | text | Step 7, on a failure | the stage and what went wrong, e.g. `get_posting_text: page crashed`, `score: bad JSON twice`, `discord: 400 thread name too long` |
 
 Only the Step 2 columns are `Posting` fields. The rest are filled in by the pipeline, not the collector, so they're DB columns only.
 
@@ -167,15 +167,15 @@ Checked Nov 30, 2026 against older versions of the file: every new posting over 
 
 ### Step 3: Fetch descriptions
 
-Files: `describe.py`, `db.py` (`to_process()`).
+Files: `get_posting_text.py`, `db.py` (`to_process()`).
 
-**Task:** Write `describe.fetch(posting)`, which gets one posting's description text and returns it with the `fetch_method` (`plain`, `playwright` or `failed`). The text isn't stored: it's passed straight to scoring (Step 4), one posting at a time. Only `fetch_method` is saved, once the posting is sent (Step 7 wires it up). Do it in three parts.
+**Task:** Write `get_posting_text.fetch(posting)`, which gets one posting's description text and returns it with the `fetch_method` (`plain`, `playwright` or `failed`). The text isn't stored: it's passed straight to scoring (Step 4), one posting at a time. Only `fetch_method` is saved, once the posting is sent (Step 7 wires it up). Do it in three parts.
 
 **Which page.** Simplify sometimes links to the application form instead of the posting. `posting_page_url()` fetches the posting page instead, for sites where it's the same link minus the last part: Lever (`/apply`), Ashby (`/application?embed=true`), Workable (`/apply`). It only changes what's downloaded; `normalized_url` in the DB stays as it was.
 
 **Reading a page, best first** (`read_description()`, the same for a plain download and a rendered page):
 
-1. **JSON-LD.** Many job pages include a hidden `JobPosting` block of structured data for Google Jobs. Its `description` field is the company's own description (HTML, turned into plain text), followed by the standard's other text fields (`responsibilities`, `qualifications`, `skills`, `educationRequirements`, `experienceRequirements`, `jobBenefits`) under headings, unless they're already inside the description. Enough at **300** characters.
+1. **JSON-LD.** Many job pages include a hidden `JobPosting` block of structured data for Google Jobs. Its `description` field is the company's own description (HTML, turned into plain text), followed by the standard's other text fields (`responsibilities`, `qualifications`, `skills`, `educationRequirements`, `experienceRequirements`, `jobBenefits`) under headings, unless they're already inside the description. Accepted if at least **500** characters (real ones were all 2,000+; shorter is likely a summary). The full text is always kept.
 2. **trafilatura** (a Python library that pulls the main text out of a page). Enough at **1,000** characters: its wrong guesses (banners, a CAPTCHA page, part of the page) were all under ~800 in testing, real descriptions 2,000+. Text that's a JSON blob counts as none.
 
 On hosts in `PAGE_TEXT_FIRST_HOSTS` the order is swapped (Oracle: its JSON-LD can stop before the qualifications). Elsewhere JSON-LD stays first: on 121 saved pages, trafilatura-first gave part of the description on 6 and mixed "Similar jobs" lists into 36.
@@ -186,7 +186,7 @@ On hosts in `PAGE_TEXT_FIRST_HOSTS` the order is swapped (Oracle: its JSON-LD ca
 
 **3c. Playwright fallback.** When neither way gives enough text from the plain download (usually a page built with JavaScript), load the page in headless Chromium with Playwright and read the rendered page the same two ways. Skipped for a 404/410.
 
-- One browser and one session for the whole run, started only when first needed, closed with `describe.close()` at the end. Keeping the session keeps cookies, so a passed bot check carries over to the next page from that site.
+- One browser and one session for the whole run, started only when first needed, closed with `get_posting_text.close()` at the end. Keeping the session keeps cookies, so a passed bot check carries over to the next page from that site.
 - Hosts in `NO_PLAIN_HOSTS` skip the plain download and go straight to the browser (Workday: its plain download always gets a Cloudflare bot check or an empty page).
 - Some careers pages show the job inside an embedded job-site window (an iframe, e.g. `?gh_jid=` Greenhouse links). The browser also reads embedded windows from hosts in `EMBEDDED_JOB_HOSTS` (never videos, cookie popups or chat widgets) and prefers them to the outer page. For links with a parameter in `EMBED_PARAMS`, only JSON-LD counts from the plain download, since the outer page's text is usually menus or a cookie banner.
 - Hosts in `DESCRIPTION_SELECTORS` name the element that holds the description; the browser stops waiting as soon as it appears (Workday). Other sites wait until the page goes quiet, at most 15 s.
@@ -268,7 +268,7 @@ Files: `discord.py`, `db.py` (`mark_sent()`).
 
 Postings sent to either "couldn't" channel are marked sent like any other (with `score` empty when not scored), so they aren't posted twice. Channel names are up to you; only the webhook URLs matter to the code.
 
-The "couldn't fetch posting" message needs to say why it failed, but `describe.fetch()` only returns `(text, fetch_method)` today; the reason (e.g. "plain download: HTTP 405; browser: 171 chars") is only logged. In this step, make `fetch()` also return it, and update the `run()` sketch in `CLAUDE.md`. A CAPTCHA isn't detected as such: it shows up as too little text.
+The "couldn't fetch posting" message needs to say why it failed, but `get_posting_text.fetch()` only returns `(text, fetch_method)` today; the reason (e.g. "plain download: HTTP 405; browser: 171 chars") is only logged. In this step, make `fetch()` also return it, and update the `run()` sketch in `CLAUDE.md`. A CAPTCHA isn't detected as such: it shows up as too little text.
 
 **Done when:**
 
@@ -283,15 +283,15 @@ The "couldn't fetch posting" message needs to say why it failed, but `describe.f
 
 Files: `__main__.py`, `db.py` (recording failures).
 
-**Task:** Add `jobfinder run`, which runs every collector in a `COLLECTORS` list (just `simplify.fetch` for now), saves what they return with `db.save_new`, then loops over `db.to_process()` (`date_posted` in the last 7 days, not sent yet, `attempts` under 3), one posting at a time: describe, score, post to Discord, mark sent (the `run()` in `CLAUDE.md`).
+**Task:** Add `jobfinder run`, which runs every collector in a `COLLECTORS` list (just `simplify.fetch` for now), saves what they return with `db.save_new`, then loops over `db.to_process()` (`date_posted` in the last 7 days, not sent yet, `attempts` under 3), one posting at a time: get its description, score, post to Discord, mark sent (the `run()` in `CLAUDE.md`).
 
 **When a posting fails**, log it, sort the failure into one of these types, and move on to the next posting. It isn't marked sent, so the next run redoes it from the start.
 
 | Type | Examples | What happens |
 |---|---|---|
-| The posting is broken | describe crashes on the page; bad JSON twice; a Discord or LLM `400` (invalid post, prompt too long) | `attempts` +1 and `last_error` set. When `attempts` goes from 2 to 3, send one notice to the alerts webhook; after that `to_process()` skips it and nothing more is sent |
-| A service is down | Discord or the LLM API unreachable, `5xx`, `429`; the posting's own site down for now (`describe` raises `SiteUnavailable`) | Not counted; it waits for the next run. Each run re-scores waiting postings until it's back, a few cents per outage |
-| Our setup is broken | `401` / `403`: bad API key or webhook; the browser can't start or crashed (`describe` raises `BrowserUnavailable`) | Not counted (it would use up every posting's attempts within an hour). One alert, not one per run; for the browser, stop the run |
+| The posting is broken | `get_posting_text` crashes on the page; bad JSON twice; a Discord or LLM `400` (invalid post, prompt too long) | `attempts` +1 and `last_error` set. When `attempts` goes from 2 to 3, send one notice to the alerts webhook; after that `to_process()` skips it and nothing more is sent |
+| A service is down | Discord or the LLM API unreachable, `5xx`, `429`; the posting's own site down for now (`get_posting_text` raises `SiteUnavailable`) | Not counted; it waits for the next run. Each run re-scores waiting postings until it's back, a few cents per outage |
+| Our setup is broken | `401` / `403`: bad API key or webhook; the browser can't start or crashed (`get_posting_text` raises `BrowserUnavailable`) | Not counted (it would use up every posting's attempts within an hour). One alert, not one per run; for the browser, stop the run |
 | No description at all | `fetch_method = failed`: bot check, dead page, text too short even after Playwright | Not a failure: not scored, sent to the "couldn't fetch posting" channel and marked sent (Step 6) |
 | Not really the job | the model says `too_little` or `not_a_job_page` | Not a failure: sent to the "couldn't read posting" channel and marked sent (Step 6) |
 | Job closed | the model says `closed` | Not a failure: nothing sent; `attempts = 3` and `last_error = closed` straight away, with no alert, so it isn't redone |
