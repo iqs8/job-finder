@@ -3,6 +3,7 @@ data/
 docs/sessions/
 docs/notes/
 .env
+config.yaml
 
 # Python / tooling
 .venv/

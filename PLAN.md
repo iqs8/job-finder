@@ -21,9 +21,10 @@ jobfinder/
 ├── data/                # gitignored: jobfinder.db, logs/, resume
 ├── docs/sessions/       # gitignored: session notes
 ├── docs/notes/          # gitignored: my code map (which functions are in which file)
-├── config.yaml          # settings: users, threshold, model name
+├── config.example.yaml  # settings template: user, threshold, model name (copy to config.yaml)
+├── config.yaml          # gitignored: your own settings (name, resume path, Discord ID)
 ├── .env.example         # secret names with no values (.env itself is gitignored)
-├── .gitignore           # data/, docs/sessions/, docs/notes/, .env, venv, __pycache__
+├── .gitignore           # data/, docs/sessions/, docs/notes/, .env, config.yaml, venv, __pycache__
 ├── pyproject.toml       # project definition and dependencies
 ├── CLAUDE.md
 └── PLAN.md              # loaded through CLAUDE.md
@@ -208,9 +209,9 @@ Measured Dec 2, 2026 on 20 real postings: 12 plain, 8 browser, 0 failed; the tex
 
 ### Step 4: LLM scoring
 
-Files: `score.py`, `prompt.md`, `config.py`, `config.yaml`, `.env`.
+Files: `score.py`, `prompt.md`, `config.py`, `config.example.yaml`, `config.yaml`, `.env`.
 
-Fill in `config.yaml` and `config.py`. `config.yaml` has one `user:` section (one user per DB; anyone else runs their own copy): name, resume path (in `data/`), preferences text, webhook env-var name, Discord user ID, ping threshold, and a no-sponsorship score penalty (0 for now), plus the model name. Create `.env` for secrets only: the LLM API key now, the Discord webhook URL in step 6. `.env.example` lists the same keys with no values.
+Fill in `config.yaml` and `config.py`. `config.yaml` is gitignored, since it holds personal details; `config.example.yaml` is the committed template, with the same keys and placeholder values. If `config.yaml` is missing, `config.py` stops with a clear message: copy `config.example.yaml` to `config.yaml` and fill it in. `config.yaml` has one `user:` section (one user per DB; anyone else runs their own copy): name, resume path (in `data/`), preferences text, webhook env-var name, Discord user ID, ping threshold, and a no-sponsorship score penalty (0 for now), plus the model name. Create `.env` for secrets only: the LLM API key now, the Discord webhook URL in step 6. `.env.example` lists the same keys with no values.
 
 **Task:** Write `score.score(posting, text)`, which calls an LLM API with the user's resume, their preferences, and the posting's title, company, location and description (the text from Step 3). There's no rule-based filter, so the model judges everything: fit, seniority, field and location. Require structured JSON back:
 

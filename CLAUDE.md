@@ -53,7 +53,7 @@ Write everything in simple, plain English: docs, `PLAN.md`, code comments, docst
 - Small modules with type hints. Plain SQL through `sqlite3`, no ORM.
 - `logging`, never `print`, except for CLI output meant for me.
 - Every stage has a `--dry-run` flag that doesn't write to the DB or post to Discord.
-- Secrets (API key, webhook URLs) only in `.env`. Everything else in `config.yaml`.
+- Secrets (API key, webhook URLs) only in `.env`. Everything else in `config.yaml` (gitignored; `config.example.yaml` is the committed template).
 - Be polite to sites: timeouts, delays between requests, a real User-Agent. Don't scrape LinkedIn or simplify.jobs.
 - Tests use saved copies of real data, not live requests.
 - Every module in `src/jobfinder/` starts with a docstring saying what the file is for, its main design choices and why. Keep it current when the file changes.
