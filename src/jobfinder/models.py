@@ -1,4 +1,4 @@
-"""The Posting dataclass every collector returns."""
+"""The Posting dataclass every scraper returns."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -8,13 +8,13 @@ from datetime import datetime
 class Posting:
     """One job listing, in the same shape no matter which source found it.
 
-    Collectors fill in what their source gives them; optional fields stay None.
+    Scrapers fill in what their source gives them; optional fields stay None.
     """
 
-    source: str  # which collector found it, e.g. "simplify"
+    source: str  # which scraper found it, e.g. "simplify"
     company: str
     title: str
     normalized_url: str  # the link, already normalized; the dedupe key
     location: str | None = None  # several locations joined with "; "
     date_posted: datetime | None = None  # always UTC; midnight if the source only gives a day
-    category: str | None = None  # the source's own label; collectors filter on it, the DB doesn't store it
+    category: str | None = None  # the source's own label; scrapers filter on it, the DB doesn't store it

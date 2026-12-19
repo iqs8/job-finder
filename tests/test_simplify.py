@@ -1,4 +1,4 @@
-"""Tests for the Simplify collector, using a saved slice of the real listings.json."""
+"""Tests for the Simplify scraper, using a saved slice of the real listings.json."""
 
 from datetime import UTC, datetime
 from pathlib import Path

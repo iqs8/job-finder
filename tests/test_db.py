@@ -1,4 +1,4 @@
-"""Tests for the DB and the Simplify collector's ETag and overlap checks.
+"""Tests for the DB and the Simplify scraper's ETag and overlap checks.
 
 Uses an in-memory DB and the saved slice of listings.json. No network.
 """

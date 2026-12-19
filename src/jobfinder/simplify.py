@@ -1,4 +1,4 @@
-"""Collector for Simplify's listings.json: gets the newest postings as Postings.
+"""Scraper for Simplify's listings.json: gets the newest postings as Postings.
 
 fetch() is the only function the rest of the program needs. Each run it:
 
@@ -220,7 +220,7 @@ def to_postings(raws: list[dict[str, Any]]) -> list[Posting]:
     return [p for p in map(to_posting, raws) if p is not None]
 
 
-# ---------- The collector ----------
+# ---------- The scraper ----------
 
 
 def _overlaps(older_part: list[dict[str, Any]]) -> bool:
@@ -241,7 +241,7 @@ def _overlaps(older_part: list[dict[str, Any]]) -> bool:
 
 
 def fetch(chunk_bytes: int = CHUNK_BYTES, use_etag: bool = True) -> list[Posting]:
-    """The collector: newest open postings from Simplify, as Postings.
+    """The scraper: newest open postings from Simplify, as Postings.
 
     Needs the DB open (db.open_db). Returns [] if the file hasn't changed since the
     last run. Stages the new ETag, which save_new() commits with the postings.

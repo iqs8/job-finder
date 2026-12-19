@@ -3,7 +3,7 @@
 A toolbox: there's no single main function. Other files call these at different points:
 
 - every command: open_db() first, close() at the end
-- collectors (simplify.py): get_etag() / set_etag(), and has_source() / count_known()
+- scrapers (simplify.py): get_etag() / set_etag(), and has_source() / count_known()
   for the overlap check
 - after collecting: save_new(), which saves the postings not seen before and returns them
 - to_process(): returns the postings to work on this run, each one getting its
@@ -17,7 +17,7 @@ One connection per command, kept in this file, so other code calls these functio
 without passing a connection around and run() can stay `db.save_new(fetch())`.
 
 Nothing is written to the file until save_new() commits. set_etag() doesn't commit on
-its own, so a collector's ETag is saved in the same commit as its postings: a crash
+its own, so a scraper's ETag is saved in the same commit as its postings: a crash
 in between saves neither, and the next run simply downloads again.
 """
 
@@ -36,13 +36,13 @@ DB_PATH = Path("data/jobfinder.db")
 # columns were changed here since. Changing a column needs the DB deleted once.
 #
 # Every column for Steps 2-5 is created now so the table doesn't need rebuilding.
-# Step 1 only fills the collector's columns; the rest stay NULL until the posting
+# Step 1 only fills the scraper's columns; the rest stay NULL until the posting
 # has been processed and sent. Descriptions and LLM answers aren't stored: they
 # live in memory for one posting, and Discord is the record.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS postings (
     id                 INTEGER PRIMARY KEY,
-    -- Step 1: from the collector (the Posting fields)
+    -- Step 1: from the scraper (the Posting fields)
     normalized_url     TEXT NOT NULL UNIQUE,  -- the dedupe key
     source             TEXT NOT NULL,
     company            TEXT NOT NULL,
@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS postings (
     last_error         TEXT                   -- stage and what went wrong
 );
 
--- The last ETag (fingerprint of the whole file) for each file a collector downloads.
+-- The last ETag (fingerprint of the whole file) for each file a scraper downloads.
 CREATE TABLE IF NOT EXISTS etags (
     url  TEXT PRIMARY KEY,
     etag TEXT NOT NULL
@@ -131,7 +131,7 @@ def save_new(postings: list[Posting]) -> list[Posting]:
     """Save the postings whose link isn't in the DB yet, and return only those.
 
     "New" only ever means "normalized_url not in the DB", never a date. Also commits
-    anything a collector staged, like its ETag.
+    anything a scraper staged, like its ETag.
     """
     conn = _db()
     new: list[Posting] = []
