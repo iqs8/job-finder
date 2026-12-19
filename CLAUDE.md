@@ -11,7 +11,7 @@ I want to stay in the loop and understand what gets built. For every step:
 3. **Go.** Only start writing code when I say go.
 4. **Verify.** Tell me exactly what to run (`--dry-run` first) and what good output looks like. The step is done when its **Done when** list passes.
 5. **Notes.** Write session notes (see Docs below).
-6. **Commit.** Only when I ask. Messages start with the step, e.g. `step 2: add Playwright fallback`, or with the part, `step 1b: add ETag check`. Work outside a step starts with `docs:` (docs only) or `chore:` (setup, tooling, cleanup).
+6. **Commit.** Only when I ask. Messages start with the `PLAN.md` number of what changed (not `SPEC.md`'s, since we build from the plan): a step, `step 2: add Playwright fallback`; a part, `step 1b: add ETag check`; or a section, `step 1.4: skip Quant, Product and Hardware categories`. Work outside a step starts with `docs:` (docs only) or `chore:` (setup, tooling, cleanup).
 
 Only work on the step I name. Later steps in `PLAN.md` are context, not tasks. LATER.md holds parked ideas: ignore it unless I move one into the plan. If something doesn't match the plan, stop and tell me instead of working around it.
 
