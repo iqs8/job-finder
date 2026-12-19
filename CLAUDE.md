@@ -40,7 +40,7 @@ Write everything in simple, plain English: docs, `PLAN.md`, `SPEC.md`, code comm
 - **Code map** in `docs/notes/code-map.md` (gitignored): my bare-bones overview. The folders, the files in each, the functions in each file, and one short sentence per function saying what it does. Nothing else (no call trees, no settings). Update it whenever a step adds, removes or renames a file or function.
 - **Durable docs** in `docs/` are committed: `decisions.md` (only gotchas and rejected alternatives that `PLAN.md` and `SPEC.md` don't make obvious, grouped by step, each line dated; most decisions belong in those two) and `runbook.md` (written in Step 5). Update them only when something real changes, and tell me when you do.
 - **`PLAN.md`** is the roadmap, in plain English: what each step does, how it works and why, and each step's **Done when** list. No function names or code details.
-- **`SPEC.md`** is how each step is built: files, functions, call order, settings (with why), database tables, and what we measured. Same step numbers as `PLAN.md`, written assuming you've read that step there.
+- **`SPEC.md`** records how each step was built: files, functions, call order, settings (with why), database tables, and what we measured. For steps not built yet, it only has short notes for when we get there; the full section is written when the step is built. Same step numbers as `PLAN.md`, written assuming you've read that step there.
 - If a step changes while we build it, propose the edit to `PLAN.md` and `SPEC.md` rather than drifting from them. When code changes, keep `SPEC.md` matching it.
 
 ## Roadmap

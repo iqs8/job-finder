@@ -1,6 +1,6 @@
-A record of how each step in `PLAN.md` was built: the files, the functions, the order they're called in, the numbers we chose, the database tables, and what we measured. Read the step in `PLAN.md` first; this assumes you have. For steps not built yet, it's the planned build, and it's updated to match the code once the step is done. Same step numbers as `PLAN.md`; steps built in parts (1a, 1b…) have one section per part. Mostly a reference for the agent, and for when you want the details.
+A record of how each step in `PLAN.md` was built: the files, the functions, the order they're called in, the numbers we chose, the database tables, and what we measured. Read the step in `PLAN.md` first; this assumes you have. Steps not built yet only have **Notes for when we get there**: things we already found out that are easy to forget. The full section replaces them when the step is built. Same step numbers as `PLAN.md`; steps built in parts (1a, 1b…) have one section per part. Mostly a reference for the agent, and for when you want the details.
 
-Each step has:
+Each built step has:
 
 - **Files:** the files it adds or changes.
 - **What gets built:** each function, what it does, and its kind. **Pipeline** means `run()` uses it. **Real command** means a command that changes things (saves to the DB, posts to Discord). **Dev command** means a command you run by hand to try a stage; it never changes anything. **Test** means it's in `tests/` and runs with `uv run pytest`.
@@ -102,8 +102,8 @@ Builds `PLAN.md` 1.1, 1.3 and the saving in 1.4, plus the `jobfinder collect` co
 | `location` | text | Step 1 | free text, whatever the source gives; several joined with `; ` |
 | `date_posted` | text | Step 1 | UTC, always `YYYY-MM-DD HH:MM` (`00:00` if the source only gives a day) |
 | `fetch_method` | text | worked out in Step 2, saved when sent | `plain`, `playwright` or `failed`: shows how often the browser is needed |
-| `score` | integer | worked out in Step 3, saved when sent | 0–100, after the no-sponsorship penalty |
-| `experience_level` | text | worked out in Step 3, saved when sent | `intern`, `new grad` or `experienced` |
+| `score` | integer | worked out in Step 3, saved when sent | 0–100 |
+| `experience_level` | text | worked out in Step 3, saved when sent | `intern`, `new_grad` or `experienced` |
 | `sent_to_discord_at` | text | saved when sent (Step 4) | when it was posted to Discord, UTC. Empty = not sent yet |
 | `attempts` | integer, default 0 | Step 5, on a failure | how many runs failed on this posting because of the posting itself. At 3 it's skipped |
 | `last_error` | text | Step 5, on a failure | the stage and what went wrong, e.g. `get_posting_text: page crashed`, `score: bad JSON twice`, `discord: 400 thread name too long` |
@@ -238,122 +238,44 @@ fetch(posting)
 
 ## Step 3: Score each posting
 
-### 3a: Scoring
+**Notes for when we get there:**
 
-**Files:** `score.py`, `prompt.md`, `config.py`, `config.example.yaml`, `config.yaml`, `.env`, `.env.example`.
-
-Builds `PLAN.md` 3.1 and 3.2.
-
-**Settings files:**
-
-- `config.yaml` (gitignored; `config.example.yaml` is the committed template with the same keys and placeholder values). One `user:` section, one user per DB: name, resume path (in `data/`), preferences text, webhook env-var name, Discord user ID, ping threshold, and a no-sponsorship score penalty (0 for now). Plus the model name.
-- `config.py` loads it. If `config.yaml` is missing, it stops with a clear message: copy `config.example.yaml` to `config.yaml` and fill it in.
-- `.env`: secrets only. The LLM API key now, the Discord webhook URLs in Step 4. `.env.example` lists the same keys with no values.
-
-**What gets built:**
-
-| File | Function | Kind | What it does |
-|---|---|---|---|
-| `config.py` | (to decide) | pipeline | loads `config.yaml` and `.env` |
-| `score.py` | `score(posting, text)` | pipeline | **what `run()` calls.** Builds the prompt, calls the LLM API, checks the JSON, applies the penalty, returns the answer |
-| `prompt.md` | | pipeline | the prompt's wording, loaded by `score.py` |
-
-**Details:**
-
-- The answer is JSON with: `score` (0–100), `experience_level` (`intern`, `new grad`, `experienced`), `eligibility_flags` (`clearance_required`, `citizenship_required`, `no_sponsorship`, `tn_mentioned`), `reason` (one line), `description_status` (`ok`, `closed`, `too_little`, `not_a_job_page`).
-- The resume and preferences go in the cached part of the prompt (the part the API can reuse between calls, which makes them cheaper).
-- The no-sponsorship penalty is applied after the model answers.
-- Invalid JSON is retried once, then logged and skipped.
-- The prompt says: if the page says the job is closed, answer `closed` even if it's short.
-- `score()` isn't called when `fetch_method` is `failed`.
+- Put the resume and preferences in the cached part of the prompt (the part the API can reuse between calls, which makes them cheaper).
+- Cut the description at about 15,000 characters. The longest real one we've saved is about 10,500 (J&J's Workday page), so this only guards against an odd page.
 - Only `score` and `experience_level` are saved, once the posting is sent.
-- The run prints the token count and estimated cost.
-
-### 3b: Check the scores
-
-Builds `PLAN.md` 3.3.
-
-**Files:** `dev_commands.py`, `prompt.md`, `config.yaml`.
-
-| File | Function | Kind | What it does |
-|---|---|---|---|
-| `dev_commands.py` | (to decide) | dev command | scores a hand-picked list of posting links and prints a table of the results, for one model at a time |
+- If `config.yaml` is missing, stop with a clear message: copy `config.example.yaml` to `config.yaml` and fill it in. `.env.example` lists the same secret names as `.env`, with no values.
+- The three kinds of failure (`PLAN.md` 3.3) follow the same pattern as `SiteUnavailable` and `BrowserUnavailable` in `get_posting_text.py`.
+- The `anthropic` library has to be added to `pyproject.toml`.
 
 ## Step 4: Post to Discord
 
-**Files:** `discord.py`, `db.py` (`mark_sent()`), `get_posting_text.py`, `.env`.
+**Notes for when we get there:**
 
-Builds `PLAN.md` Step 4.
-
-**What gets built:**
-
-| File | Function | Kind | What it does |
-|---|---|---|---|
-| `discord.py` | `post(posting, result)` | pipeline | **what `run()` calls.** Sends the posting to the right channel (`PLAN.md` 4.1) |
-| `db.py` | `mark_sent()` | pipeline | saves `fetch_method`, `score`, `experience_level` and `sent_to_discord_at` |
-| `get_posting_text.py` | `fetch()` | pipeline | also returns why a fetch failed, for the "couldn't fetch posting" message |
-
-**Details:**
-
-- Each channel has its own webhook URL in `.env`: the main forum, "couldn't read posting", "couldn't fetch posting", and alerts.
-- Forum posts use `thread_name` = "Company – Title (score)" and `applied_tags` for the tags (create the tags in the channel first).
+- A forum thread can have at most 5 tags, and a forum at most 20. The tags must be created in the channel first, one per place in `PLAN.md` 3.1.
+- Set the forum's tag matching to "Match All" so filtering by two tags shows posts with both.
+- Forum posts use `thread_name` (e.g. "Company – Title (score)") and `applied_tags`.
 - Pings use `<@USER_ID>` with `allowed_mentions`, so only that user can be pinged.
 - Rate limits: stay under 5 posts per 2 seconds, and wait the `retry_after` Discord sends with a `429`.
 - `closed` postings are marked done with `attempts = 3`, `last_error = closed`.
-- Postings sent to either "couldn't" channel are marked sent like any other, with `score` empty when not scored.
-- `fetch()` today returns only `(text, fetch_method)`; the reason (e.g. "plain download: HTTP 405; browser: 171 chars") is only logged. This step makes it return the reason too, so `discord.post()` can show it. A CAPTCHA isn't detected as such: it shows up as too little text.
+- `get_posting_text.fetch()` today returns only `(text, fetch_method)`; the reason a fetch failed (e.g. "plain download: HTTP 405; browser: 171 chars") is only logged. It has to return the reason too, for the "couldn't fetch posting" message.
+- A CAPTCHA isn't detected as such: it shows up as too little text.
 
 ## Step 5: Run on its own
 
-**Files:** `__main__.py`, `db.py` (recording failures), a run script, `docs/runbook.md`.
+**Notes for when we get there:**
 
-Builds `PLAN.md` Step 5.
-
-**What gets built:**
-
-| File | Function | Kind | What it does |
-|---|---|---|---|
-| `__main__.py` | `SCRAPERS` | pipeline | the list of scraper functions; just `simplify.fetch` for now |
-| `__main__.py` | `run()` | real command | `jobfinder run`: one full pass (call order below) |
-| `db.py` | (to decide) | pipeline | records a failure: `attempts` + 1 and `last_error` |
-
-**How `run()` runs:**
-
-```
-run()
- ├─ for each scraper in SCRAPERS: db.save_new(scraper())
- ├─ for each posting in db.to_process():
- │   ├─ get_posting_text.fetch(posting)
- │   ├─ score.score(posting, text)        skipped if fetch_method is failed
- │   ├─ discord.post(posting, result)
- │   └─ db.mark_sent(posting, method, result)
- └─ get_posting_text.close()
-```
-
-**Details:**
-
+- Windows Task Scheduler runs `wsl.exe` with a run script every 15 minutes, which starts WSL if it isn't running. Not cron: cron inside WSL only fires while WSL is up, and WSL shuts down when idle.
 - A lock file so two runs never overlap.
 - Logs go to `data/logs/`, with rotation (old log files are deleted automatically).
-- Windows Task Scheduler runs `wsl.exe` with the run script every 15 minutes, which starts WSL if it isn't running. (Cron inside WSL only fires while WSL is up, and WSL shuts down when idle.)
-- Alerts go to the alerts webhook: a scraper erroring, a real download parsing to 0 postings (never on a `304`), a posting reaching 3 attempts, our setup being broken (once, not every run).
-- At the end of each run, ping healthchecks.io (a free service that emails you if the pings stop).
-- Retrying a skipped posting = setting its `attempts` back to 0; the command goes in `docs/runbook.md`.
-- Sites that stay "down" (to decide in this step): suggested, a `down_count` column counting consecutive "down" runs per posting; after about 12 (3 hours), give up: `fetch_method = failed`, sent to "couldn't fetch posting" with the reason, e.g. "site down for 3 hours (HTTP 503)".
+- Never alert on a `304`: that's half of all runs.
+- Sites that stay "down" (suggested): a `down_count` column counting consecutive "down" runs per posting; after about 12 (3 hours), give up and send it to "couldn't fetch posting" with the reason, e.g. "site down for 3 hours (HTTP 503)".
 
 ## Step 6: Add more sources
 
-### 6a: README scraper
+**Notes for when we get there:**
 
-**Files:** a new scraper file (its name is decided in this step), `config.yaml`, `__main__.py` (`SCRAPERS`).
-
-**Details:**
-
-- Downloads the repo's `README.md` (one raw file, with the ETag check, never the whole repo).
-- Finds the table rows, splits on `|`, and pulls the link out of the apply-button markdown.
+- Download only the repo's raw `README.md`, with the ETag check, never the whole repo.
 - Newest postings are at the top, with an Age column: keep only rows aged 7 days or less.
 - Quirks to handle: `↳` rows meaning "same company as above", locations spread across `<details>` or `<br>`, closed postings marked 🔒.
-- Each repo gets one entry in a `scrapers:` list in `config.yaml`, or a small subclass if its table is unusual, and is added to `SCRAPERS`.
-
-### 6b: More repos
-
-**Files:** `config.yaml`, `tests/` (one saved README per repo in `tests/fixtures/`).
+- Each repo gets one entry in a `scrapers:` list in `config.yaml`, or a small subclass if its table is unusual.
+- 6b: one saved README per repo in `tests/fixtures/`.

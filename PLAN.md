@@ -284,19 +284,47 @@ Some pages are built by JavaScript, so a plain download is almost empty. Then we
 
 ## Step 3: Score each posting
 
+Scoring happens inside the per-posting loop (see "How a run works"). As soon as Step 2 gets one posting's description, it goes straight to the LLM, and the answer goes straight to Discord (Step 4), before the next posting is started. Nothing is scored in a batch, and the description is never saved.
+
 ### 3.1 Ask the LLM
 
-Send the LLM my resume, what I'm looking for (my preferences), and the posting: title, company, location and description. There's no rule-based filter before this: the LLM judges everything, including fit, seniority, field and location. It answers in a fixed format (JSON) with:
+Send the LLM (Claude, through the Anthropic API) my resume, what I'm looking for (my preferences), and the posting: title, company, location and description. A very long description is cut to a set length first, longer than any real one we've seen, so one odd page can't cost a lot or go over the API's size limit. There's no rule-based filter before this: the LLM judges everything, including fit, seniority, field and location. It answers in a fixed format (JSON) with:
 
-- a **score** from 0 to 100: how well I fit;
-- the **experience level**: intern, new grad or experienced;
-- **flags**: clearance required, US citizenship required, no sponsorship, TN mentioned (TN is a US work visa for Canadians). The flags are kept separate from the score. "TN mentioned" is only shown on the Discord post;
+- a **score** from 0 to 100: how well I fit. The LLM never sees my threshold, so it doesn't decide what counts as a match: our code does that in Step 4;
+- the **experience level**: `intern`, `new_grad` or `experienced`;
+- two **flags**, kept separate from the score. They become tags on the Discord post (Step 4):
+  - **clearance or citizenship**: the job needs a US security clearance, US citizenship, or both. I can't apply to these, so they never ping me;
+  - **no sponsorship**: the job says it won't sponsor a visa. This usually means the H-1B visa, and a TN (a US work visa for Canadians) often still works, so it doesn't block anything. It's tagged for me to review;
+- a **place**: one tag for where the job is (below);
 - a one-line **reason**;
 - whether the text is really the job (3.2).
 
-If a posting says "no sponsorship", my no-sponsorship penalty (in `config.yaml`, 0 for now) is taken off the score. Postings we couldn't get a description for (Step 2) aren't scored: a score from the title alone isn't worth it.
+**The place.** The LLM picks one from a fixed list. It goes by the posting's location, which we pass in the prompt, and the description. The location comes from Simplify and is almost always there, but it's written many different ways, and it's optional (a source may leave it out), so the description is the backup. It becomes a tag in Step 4, so I can filter the forum by city.
 
-My settings live in `config.yaml` (name, resume, preferences, threshold, model) and the API key in `.env`.
+| Place | Covers |
+|---|---|
+| `toronto` | Toronto, the GTA (Mississauga, Markham…), and remote in Canada |
+| `ottawa` | Ottawa and Gatineau |
+| `waterloo` | Kitchener-Waterloo |
+| `montreal` | the Montreal area |
+| `vancouver` | the Vancouver area |
+| `calgary` | Calgary |
+| `canada other` | anywhere else in Canada |
+| `us` | anywhere in the US, remote included |
+| none | anywhere else (e.g. the UK), or the place can't be worked out |
+
+If a posting lists several places, the LLM picks in this order:
+
+1. `toronto`, if any of the places counts as Toronto.
+2. Otherwise the first Canadian city listed, or `canada other`. A job I can take in Canada beats a US one.
+3. Otherwise `us`, if any place is in the US.
+4. Otherwise none.
+
+For example, a job in SF, NYC or remote in Canada gets `toronto`; a job in Vancouver or Seattle gets `vancouver`.
+
+Postings we couldn't get a description for (Step 2) aren't scored: a score from the title alone isn't worth it.
+
+My settings live in `config.yaml` (name, resume, preferences, threshold, model, and the model's prices) and the API key in `.env`. The resume is a markdown file in `data/`.
 
 ### 3.2 Is the text really the job?
 
@@ -311,20 +339,39 @@ A page can download fine and still not be the posting. For example, Gruve's page
 
 Closed jobs are expected now and then (Simplify can add a posting days late), so they're skipped quietly. The other two mean the scraper or the site is off, and you'll want to look.
 
-### 3.3 Check the scores before trusting them
+### 3.3 When scoring fails
 
-Score a hand-picked list of about 15 postings with full descriptions: 5 I'd definitely apply to, 5 I'd definitely skip (including a senior role and a wrong-country role), and 5 borderline. Run it with two models (for example Haiku and Sonnet). Adjust the prompt until the obvious ones come out right, then set the ping threshold and decide the no-sponsorship penalty.
+If the LLM's answer isn't valid JSON, we ask once more. If scoring still fails, it says which of three kinds of failure happened, because Step 5 handles each one differently:
+
+| What happened | Example | What Step 5 does |
+|---|---|---|
+| The answer was bad | invalid JSON twice | counts a failed attempt for this posting |
+| The API is down for now | it's broken on its side (`5xx`), says "slow down" (`429`), or doesn't answer | tries again next run |
+| Our setup is broken | a bad API key | stops and sends an alert |
+
+### 3.4 Token count and cost
+
+Scoring prints how many tokens (the pieces of text the LLM counts and charges by) it used, and what that cost. The token count comes back with every answer from the API. The cost needs the model's prices, which I type into `config.yaml` myself. If they're not set, it prints "cost: unknown" and carries on.
+
+### 3.5 Check the scores before trusting them
+
+Hand-pick about 15 postings and save their descriptions: 5 I'd definitely apply to, 5 I'd definitely skip (including a senior role and a wrong-country role), and 5 borderline. A dev command scores all of them with Haiku and prints a table: company, title, score, experience level, flags and reason. I read the table, adjust the prompt and run it again, until the obvious ones come out right. Then I set the ping threshold.
+
+It uses the saved descriptions, not the live links. A live page can change or close between runs; with saved text every run gets the same input, so when a score changes, I know my prompt edit caused it. If Haiku gets the clear cases wrong, try a bigger model like Sonnet.
 
 ### Built in two parts
 
-- **3a.** Scoring (3.1 and 3.2), and the settings files.
-- **3b.** A dev command that scores the hand-picked list and prints a table of the results (3.3).
+- **3a.** Scoring (3.1 to 3.4), and the settings files.
+- **3b.** A dev command that scores the hand-picked list and prints a table of the results (3.5).
 
 **Done when:**
 
-- [ ] 3a: Invalid JSON is retried once, then logged and skipped.
-- [ ] 3a: A cookie page (Gruve's saved text) comes back `not_a_job_page`, a closed Workday page `closed`, and a normal posting `ok`.
-- [ ] 3a: The run prints the token count and estimated cost.
+Two kinds of check below. A **test** runs with `uv run pytest`, never uses the internet, and fakes the LLM's answer. A **hand check** sends real text to the real LLM (a few cents); you run it and read the output.
+
+- [ ] 3a (test): Invalid JSON is retried once, then logged and skipped.
+- [ ] 3a (test): Each of the three kinds of failure in 3.3 is reported as its own kind.
+- [ ] 3a (hand check): A cookie page (Gruve's saved text) comes back `not_a_job_page`, a closed Workday page `closed`, and a normal posting `ok`.
+- [ ] 3a (hand check): Scoring prints the token count and the cost, or "cost: unknown" when the prices aren't set.
 - [ ] 3a: The API key loads from `.env`, and `.env` isn't in git.
 - [ ] 3b: You're happy with the model choice and the threshold, and both are written into `config.yaml`.
 
@@ -342,9 +389,19 @@ Each posting goes to one place, and each Discord channel has its own webhook (a 
 | Couldn't get the description | "couldn't fetch posting" | company, title, location, link, why it failed (e.g. "HTTP 403") | no |
 | Problems with the program itself (Step 5) | alerts | what went wrong | no |
 
-On the main forum, each thread gets tags: **match** or **below threshold**, the source, **no sponsorship** and **clearance**. Filtering the forum by "match" then shows only matches.
+On the main forum, each thread's name shows the score, and the thread gets tags:
 
-A **match** is a score at or above my threshold in `config.yaml`. Only matches ping me, and never if the job needs clearance or US citizenship.
+| Tag | When |
+|---|---|
+| **match** | the score is at or above my threshold in `config.yaml`. Our code decides this, not the LLM |
+| **clearance / citizenship** | the LLM's clearance-or-citizenship flag is set |
+| **no sponsorship** | the LLM's no-sponsorship flag is set |
+| the place, e.g. **toronto** or **us** | the LLM's place (3.1), if it gave one |
+| the source, e.g. **simplify** | always |
+
+A Discord forum can be filtered by tag but not by score, which is why the match tag exists: filtering by "match" shows only matches. To combine tags (e.g. only Toronto matches), set the forum's tag matching to "Match All", so a post must have every selected tag. A thread can have at most 5 tags; these are at most 5. A forum can have at most 20 tags in total; these are about 15 (9 places, 3 others, and a few sources).
+
+Only matches ping me, and never if they're tagged clearance / citizenship.
 
 Discord limits how fast we can post, so posting slows down when it has to. To say *why* a description couldn't be fetched, Step 2 is changed to report the reason, not just "failed".
 
@@ -355,9 +412,10 @@ Once the post succeeds, save in the database that it was sent, when, and how its
 **Done when:**
 
 - [ ] Test posts show up as forum threads with the right tags.
-- [ ] Filtering the forum by `match` shows only matches.
+- [ ] Filtering the forum by `match` shows only matches, and `match` + `toronto` (with "Match All") shows only Toronto matches.
+- [ ] A posting in several places gets one place tag, by the order in 3.1 (e.g. SF + remote in Canada → `toronto`).
 - [ ] Matches ping you and everything else doesn't.
-- [ ] A high-scoring posting flagged clearance posts but doesn't ping.
+- [ ] A high-scoring posting flagged clearance / citizenship posts but doesn't ping.
 - [ ] Re-running doesn't post duplicates.
 - [ ] A `not_a_job_page` posting goes to the "couldn't read posting" channel, an iCIMS posting to "couldn't fetch posting", a `closed` one nowhere, and none of them to the main forum.
 

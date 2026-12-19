@@ -51,8 +51,8 @@ CREATE TABLE IF NOT EXISTS postings (
     date_posted        TEXT,                  -- UTC, 'YYYY-MM-DD HH:MM'
     -- Steps 2-4: saved when the posting is sent to Discord
     fetch_method       TEXT,                  -- plain, playwright or failed
-    score              INTEGER,               -- 0-100, after the no-sponsorship penalty
-    experience_level   TEXT,                  -- intern, new grad or experienced
+    score              INTEGER,               -- 0-100
+    experience_level   TEXT,                  -- intern, new_grad or experienced
     sent_to_discord_at TEXT,                  -- UTC, 'YYYY-MM-DD HH:MM'; NULL = not sent yet
     -- Step 5: failures caused by the posting itself (not a service being down)
     attempts           INTEGER NOT NULL DEFAULT 0,  -- at 3 the posting is skipped

@@ -22,7 +22,7 @@ It runs every 15 minutes on my laptop. Each run is one pass: get the newest job 
    - checks that the piece reaches back to postings it already has, so a big batch of new postings can't slip through unnoticed. If it doesn't, it downloads a bigger piece once.
 2. **Get the description.** It opens each posting's page and reads the description from the page's structured job data (JSON-LD, the block job sites include for Google Jobs), falling back to [trafilatura](https://trafilatura.readthedocs.io/) to find the main text. If that gives too little text (common on pages built with JavaScript, like Workday), it loads the page in a headless browser with [Playwright](https://playwright.dev/python/).
 3. **Score it** *(in progress)*. An LLM compares the description with my resume and returns a 0–100 fit score, the experience level, a one-line reason, and eligibility flags (no sponsorship, US citizenship or clearance required). It also says whether the page was really the job, or a cookie banner, a login page or a closed posting.
-4. **Post to Discord** *(planned)*. Each scored posting becomes a forum thread tagged `match` or `below threshold`. Postings it couldn't read go to separate channels, so problems are easy to spot.
+4. **Post to Discord** *(planned)*. Each scored posting becomes a forum thread, tagged `match` if it scores high enough. Postings it couldn't read go to separate channels, so problems are easy to spot.
 
 ### Design choices
 
