@@ -48,7 +48,7 @@ CHUNK_BYTES = 300_000
 # ~1,300 postings, 3-4 weeks of the file. Covers the laptop being off for a long time
 # or a bulk import, and is still a small download.
 RETRY_CHUNK_BYTES = 1_000_000
-# Known postings needed in a chunk's oldest part. A real overlap matches ~90; postings
+# Known postings needed in a chunk's oldest part. A real overlap matches ~55; postings
 # Simplify moved to the end match 1 or 2. So 3 tells them apart. See _overlaps().
 MIN_OVERLAP = 3
 # Judgment call, not measured: GitHub normally answers in under a second, so this
@@ -232,7 +232,7 @@ def _overlaps(older_part: list[dict[str, Any]]) -> bool:
     Callers pass only the older part, never the newest entries: Simplify sometimes
     moves an old posting to the end of the file, and that one is already in the DB.
     At least MIN_OVERLAP must match, because a posting moved during a gap can drift
-    up into the older part; a real overlap matches ~90, moved ones 1 or 2. See
+    up into the older part; a real overlap matches ~55, moved ones 1 or 2. See
     PLAN.md 1.3. Closed entries are checked too, for more chances to match.
     On Simplify's first run the DB has nothing to overlap with, so that counts as fine.
     """
@@ -258,7 +258,7 @@ def fetch(chunk_bytes: int = CHUNK_BYTES, use_etag: bool = True) -> list[Posting
     log.info("downloaded %d bytes: %d entries in the chunk", dl.n_bytes, len(dl.raws))
 
     # Check the oldest quarter: does the chunk reach back to what we already have?
-    # Only a quarter (~110 entries in a 300 KB chunk): enough to hold the ~90 known
+    # Only a quarter (~110 entries in a 300 KB chunk): enough to hold the ~55 known
     # postings of a normal overlap, while staying clear of the newest entries, where
     # a posting Simplify moved to the end would fool the check (PLAN.md 1.3).
     if not _overlaps(dl.raws[: max(1, len(dl.raws) // 4)]):

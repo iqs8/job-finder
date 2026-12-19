@@ -175,7 +175,7 @@ The file's total size doesn't matter here. It grows and shrinks as postings are 
   436 new                                                 ┘ our piece
   ```
 
-  With a rule of 1, X alone would pass the check, and the 163 would be missed with no warning. A real overlap has about 90 known postings at the start; moved ones are 1, maybe 2. So 3 tells them apart. If 3 ever causes a retry we didn't need, the only cost is one 1 MB download.
+  With a rule of 1, X alone would pass the check, and the 163 would be missed with no warning. A real overlap has about 55 known postings at the start; moved ones are 1, maybe 2. So 3 tells them apart. If 3 ever causes a retry we didn't need, the only cost is one 1 MB download.
 
 (Closed postings and skipped categories (1.4) are never saved, so some of the start won't match even in a normal overlap. About 85% of entries are open, and about 60% of those are in a category we keep, which still leaves far more than 3.)
 
