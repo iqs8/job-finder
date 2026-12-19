@@ -4,9 +4,13 @@ Nov 30, 2026 · @will
 
 Ideas parked until the GitHub-only pipeline in `PLAN.md` works. Claude Code doesn't load this file. When an idea gets pulled in, it gets a step number in `PLAN.md` and comes out of here.
 
-## Small cleanups
+## Next up: scraper and scoring ideas
 
-- **Rename "collector" to "scraper" in the code and in this file.** On Dec 13, 2026, `PLAN.md` and `CLAUDE.md` switched to "scraper", including the names `SCRAPERS` and `scrapers:`. The code comments and docstrings in `simplify.py`, `db.py`, `models.py`, `tests/test_db.py` and `tests/test_simplify.py` still say "collector", and so do the sections below. It's only wording: no code name uses the word.
+Parked on Dec 18, 2026, to look at before or alongside Step 3.
+
+- **Skip some Simplify categories.** Don't save Quant, Hardware and similar postings. Simplify's labels are "Software", "AI/ML/Data", "Hardware", "Product" and "Quant". `simplify.py` already has `SKIP_CATEGORIES` (empty for now), so it's a one-line change. Open decision: `PLAN.md` says there's no rule-based filter and the LLM judges everything; skipping a category is a rule, but it saves one LLM call per skipped posting.
+- **Canada first.** I'm in Canada: Canadian roles are the priority, US roles are fine unless they need clearance or US citizenship. We look at all jobs, US included, so this may not be needed. If kept, it belongs in the preferences text in `config.yaml` for the scoring prompt (Step 3), not in code.
+- **More than one resume.** Score each posting against each resume and keep the best. `SPEC.md` 3a assumes one resume for now.
 
 ## Discord control
 
@@ -19,15 +23,15 @@ Ideas parked until the GitHub-only pipeline in `PLAN.md` works. Claude Code does
 - [ ] `/threshold 80` changes who gets pinged on the next run.
 - [ ] The bot comes back on its own after the laptop restarts.
 
-## ATS collectors
+## ATS scrapers
 
-Poll target companies directly, with one collector per ATS. Adding a company is then one config line.
+Poll target companies directly, with one scraper per ATS. Adding a company is then one config line.
 
 **Why bother:** call each company's ATS endpoint directly only for a short watchlist of companies we can't afford to miss, even though their jobs may show up on Simplify anyway. It's faster (no wait for Simplify's \~30-minute update) and catches roles Simplify skips. Jobs found by both need deduping: normalize Workday links to one form, and fall back to company + title + location before posting.
 
-### Company list and Greenhouse, Lever and Ashby collectors
+### Company list and Greenhouse, Lever and Ashby scrapers
 
-**Task:** Add a `companies.yaml` file with entries like `name`, `ats`, `slug`. Write collectors for:
+**Task:** Add a `companies.yaml` file with entries like `name`, `ats`, `slug`. Write scrapers for:
 
 - Greenhouse: `boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true`
 - Lever: `api.lever.co/v0/postings/{slug}?mode=json`
@@ -40,9 +44,9 @@ These return descriptions directly, so they skip the description fetch. Add a he
 - [ ] 10–20 companies poll successfully.
 - [ ] Their jobs flow through the existing filter, scoring and Discord steps.
 
-### Workday collector
+### Workday scraper
 
-**Task:** Config fields are `tenant`, `dc` (wd1/wd3/wd5…) and `site`, all copied from the company's careers URL. The collector POSTs to `https://{tenant}.{dc}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs` with `{"appliedFacets":{}, "limit":20, "offset":N, "searchText":""}` and pages through until it reaches the total. Fetch full descriptions only for jobs that pass the cheap filter. Use a polite delay between pages.
+**Task:** Config fields are `tenant`, `dc` (wd1/wd3/wd5…) and `site`, all copied from the company's careers URL. The scraper POSTs to `https://{tenant}.{dc}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs` with `{"appliedFacets":{}, "limit":20, "offset":N, "searchText":""}` and pages through until it reaches the total. Fetch full descriptions only for jobs that pass the cheap filter. Use a polite delay between pages.
 
 **Done when:**
 
@@ -51,15 +55,15 @@ These return descriptions directly, so they skip the description fetch. Add a he
 
 ### Company-built career sites
 
-**Task:** For companies the other sources miss that don't use a supported ATS (for example Google or Amazon), write one small collector per company. It calls the JSON endpoint behind the careers site, which you find in the browser's DevTools under Network. Only add one when real misses show up.
+**Task:** For companies the other sources miss that don't use a supported ATS (for example Google or Amazon), write one small scraper per company. It calls the JSON endpoint behind the careers site, which you find in the browser's DevTools under Network. Only add one when real misses show up.
 
 **Done when:**
 
-- [ ] One company collector returns jobs that flow through the pipeline.
+- [ ] One company scraper returns jobs that flow through the pipeline.
 
 ## Health alerts
 
-**Task:** Building on the basic check in `PLAN.md` Step 5, record each collector's job count and errors on every run in a `collector_runs` table. Alert a separate Discord channel (its own webhook) if a collector errors, returns 0, or drops more than 70% below its 7-day average. Add a weekly summary post: jobs per source, number scored, number pinged, and LLM cost.
+**Task:** Building on the basic check in `PLAN.md` Step 5, record each scraper's job count and errors on every run in a `scraper_runs` table. Alert a separate Discord channel (its own webhook) if a scraper errors, returns 0, or drops more than 70% below its 7-day average. Add a weekly summary post: jobs per source, number scored, number pinged, and LLM cost.
 
 **Done when:**
 

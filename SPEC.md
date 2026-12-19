@@ -301,7 +301,7 @@ Builds `PLAN.md` Step 4.
 - Rate limits: stay under 5 posts per 2 seconds, and wait the `retry_after` Discord sends with a `429`.
 - `closed` postings are marked done with `attempts = 3`, `last_error = closed`.
 - Postings sent to either "couldn't" channel are marked sent like any other, with `score` empty when not scored.
-- `fetch()` today returns only `(text, fetch_method)`; the reason (e.g. "plain download: HTTP 405; browser: 171 chars") is only logged. This step makes it return the reason too, and updates the `run()` sketch in `CLAUDE.md`. A CAPTCHA isn't detected as such: it shows up as too little text.
+- `fetch()` today returns only `(text, fetch_method)`; the reason (e.g. "plain download: HTTP 405; browser: 171 chars") is only logged. This step makes it return the reason too, so `discord.post()` can show it. A CAPTCHA isn't detected as such: it shows up as too little text.
 
 ## Step 5: Run on its own
 
@@ -314,7 +314,7 @@ Builds `PLAN.md` Step 5.
 | File | Function | Kind | What it does |
 |---|---|---|---|
 | `__main__.py` | `SCRAPERS` | pipeline | the list of scraper functions; just `simplify.fetch` for now |
-| `__main__.py` | `run()` | real command | `jobfinder run`: one full pass (sketch in `CLAUDE.md`) |
+| `__main__.py` | `run()` | real command | `jobfinder run`: one full pass (call order below) |
 | `db.py` | (to decide) | pipeline | records a failure: `attempts` + 1 and `last_error` |
 
 **How `run()` runs:**
