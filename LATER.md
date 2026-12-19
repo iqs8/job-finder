@@ -12,6 +12,10 @@ Parked on Dec 18, 2026, to look at before or alongside Step 3.
 - **Canada first.** I'm in Canada: Canadian roles are the priority, US roles are fine unless they need clearance or US citizenship. We look at all jobs, US included, so this may not be needed. If kept, it belongs in the preferences text in `config.yaml` for the scoring prompt (Step 3), not in code.
 - **More than one resume.** Score each posting against each resume and keep the best. `SPEC.md` 3a assumes one resume for now.
 
+## Getting the job text (Step 2)
+
+- **Try Firecrawl for job pages.** Firecrawl is a paid service that opens a link in its own browser and sends back the page's text. It could replace or back up our Playwright fallback (`PLAN.md` 2.3), for example on pages that end as `failed` today. Check first: what it costs at about 100 postings a day, and whether its text is as clean as what we get from JSON-LD.
+
 ## Discord control
 
 ### Discord settings bot

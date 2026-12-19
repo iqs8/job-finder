@@ -43,6 +43,13 @@ Write everything in simple, plain English: docs, `PLAN.md`, `SPEC.md`, code comm
 - **`SPEC.md`** records how each step was built: files, functions, call order, settings (with why), database tables, and what we measured. For steps not built yet, it only has short notes for when we get there; the full section is written when the step is built. Same step numbers as `PLAN.md`, written assuming you've read that step there.
 - If a step changes while we build it, propose the edit to `PLAN.md` and `SPEC.md` rather than drifting from them. When code changes, keep `SPEC.md` matching it.
 
+## Voice calls
+
+When I start a voice call from this project, remind me to set the voice up, because these settings only last for one call:
+
+- **Speed:** the fastest available (1.2x as of Dec 19, 2026).
+- **Voice:** Airy. My default seems to be a British one; I haven't found where to change the default yet (maybe the Claude app's voice settings).
+
 ## Roadmap
 
 The lines below make Claude Code load `PLAN.md` and `SPEC.md` at the start of every session.
