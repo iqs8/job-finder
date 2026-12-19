@@ -4,6 +4,10 @@ Nov 30, 2026 · @will
 
 Ideas parked until the GitHub-only pipeline in `PLAN.md` works. Claude Code doesn't load this file. When an idea gets pulled in, it gets a step number in `PLAN.md` and comes out of here.
 
+## Small cleanups
+
+- **Rename "collector" to "scraper" in the code and in this file.** On Dec 13, 2026, `PLAN.md` and `CLAUDE.md` switched to "scraper", including the names `SCRAPERS` and `scrapers:`. The code comments and docstrings in `simplify.py`, `db.py`, `models.py`, `tests/test_db.py` and `tests/test_simplify.py` still say "collector", and so do the sections below. It's only wording: no code name uses the word.
+
 ## Discord control
 
 ### Discord settings bot
@@ -55,7 +59,7 @@ These return descriptions directly, so they skip the description fetch. Add a he
 
 ## Health alerts
 
-**Task:** Building on the basic check in `PLAN.md` Step 7, record each collector's job count and errors on every run in a `collector_runs` table. Alert a separate Discord channel (its own webhook) if a collector errors, returns 0, or drops more than 70% below its 7-day average. Add a weekly summary post: jobs per source, number scored, number pinged, and LLM cost.
+**Task:** Building on the basic check in `PLAN.md` Step 5, record each collector's job count and errors on every run in a `collector_runs` table. Alert a separate Discord channel (its own webhook) if a collector errors, returns 0, or drops more than 70% below its 7-day average. Add a weekly summary post: jobs per source, number scored, number pinged, and LLM cost.
 
 **Done when:**
 
