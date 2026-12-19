@@ -17,10 +17,10 @@ What can go wrong, and what fetch() does:
 
 - The page is blocked or gone (403, 404, 410, a CAPTCHA, too little text even in the
   browser): fetch_method "failed". Not scored; it goes to the "couldn't fetch posting"
-  channel (PLAN.md Steps 4 and 6).
+  channel (PLAN.md Steps 3 and 4).
 - The site is down for now (5xx, 429, a timeout, a connection error or DNS blip):
   raises SiteUnavailable. The posting
-  is left alone and the next run tries again (PLAN.md Step 7, "a service is down").
+  is left alone and the next run tries again (PLAN.md Step 5, "a service is down").
 - The browser can't start or has crashed: raises BrowserUnavailable. That's our
   setup, not the posting, so the run stops instead of failing every posting.
 - Anything else raising is a bug.
@@ -68,7 +68,7 @@ class BrowserUnavailable(RuntimeError):
 # JSON-LD is the company's own description. Real ones were all 2,000+ chars in testing
 # (17 pages, Dec 5, 2026), so 300-500 chars would be a summary, not the full posting.
 # Not higher, so a real but short posting still counts. If a summary still gets
-# through, the LLM marks it `too_little` (Step 4) and we see it in Discord.
+# through, the LLM marks it `too_little` (Step 3) and we see it in Discord.
 MIN_CHARS_JSONLD = 500
 # trafilatura is guessing at the main text, and its wrong guesses (banners, a CAPTCHA,
 # part of the page) were all under ~800 chars in testing, while real descriptions
@@ -588,7 +588,7 @@ def fetch_url(url: str, use_browser: bool = True) -> PageResult:
             return r
 
     # Neither was enough: fetch_method "failed". The text is kept for fetch-test;
-    # run() doesn't score it (PLAN.md Step 4).
+    # run() doesn't score it (PLAN.md Step 3).
     best = max(r.plain, r.rendered, key=lambda reading: len(reading.text))
     r.text, r.source = best.text, best.source
     # Unless the site is only down for now. The last thing tried decides: if the

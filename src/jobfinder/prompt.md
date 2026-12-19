@@ -1,1 +1,1 @@
-<!-- The scoring prompt (filled in during Step 4). -->
+<!-- The scoring prompt (filled in during Step 3). -->

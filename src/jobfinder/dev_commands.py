@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 def simplify_test(chunk_bytes: int) -> None:
     """Checks that downloading from Simplify works, without touching the DB.
 
-    Command: `jobfinder simplify-test` (Step 1).
+    Command: `jobfinder simplify-test` (Step 1a).
     Downloads the last 300 KB of Simplify's listings.json and turns it into postings.
     Prints: how many postings are in the chunk, how many are open, counts by category,
     how many were added late, and the newest 10 (the bottom of the file).
@@ -89,7 +89,7 @@ def _reading(reading: get_posting_text.Reading) -> str:
 def fetch_test(urls_file: Path | None, from_db: int | None, use_browser: bool) -> None:
     """Checks how well we can get job descriptions, without touching the DB.
 
-    Command: `jobfinder fetch-test urls.txt` or `jobfinder fetch-test --from-db N` (Step 3).
+    Command: `jobfinder fetch-test urls.txt` or `jobfinder fetch-test --from-db N` (Step 2).
     For each link (from the file, or the N oldest postings waiting in the DB), downloads
     the page and reads the description. Uses the browser if the plain download isn't
     enough (turn that off with --no-browser).

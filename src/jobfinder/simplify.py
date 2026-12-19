@@ -18,7 +18,7 @@ fetch() is the only function the rest of the program needs. Each run it:
    and returns those.
 
 GitHub gets an honest User-Agent that says this is a script; only job sites get a
-browser one (see get_posting_text.py). Full reasoning in PLAN.md Steps 1 and 2.
+browser one (see get_posting_text.py). Full reasoning in PLAN.md Step 1.
 """
 
 import json
@@ -230,7 +230,7 @@ def _overlaps(older_part: list[dict[str, Any]]) -> bool:
     moves an old posting to the end of the file, and that one is already in the DB.
     At least MIN_OVERLAP must match, because a posting moved during a gap can drift
     up into the older part; a real overlap matches ~90, moved ones 1 or 2. See
-    PLAN.md Step 2. Closed entries are checked too, for more chances to match.
+    PLAN.md 1.3. Closed entries are checked too, for more chances to match.
     On Simplify's first run the DB has nothing to overlap with, so that counts as fine.
     """
     if not db.has_source(SOURCE):
@@ -257,7 +257,7 @@ def fetch(chunk_bytes: int = CHUNK_BYTES, use_etag: bool = True) -> list[Posting
     # Check the oldest quarter: does the chunk reach back to what we already have?
     # Only a quarter (~110 entries in a 300 KB chunk): enough to hold the ~90 known
     # postings of a normal overlap, while staying clear of the newest entries, where
-    # a posting Simplify moved to the end would fool the check (PLAN.md Step 2).
+    # a posting Simplify moved to the end would fool the check (PLAN.md 1.3).
     if not _overlaps(dl.raws[: max(1, len(dl.raws) // 4)]):
         bigger = _bigger(chunk_bytes)
         log.warning(

@@ -9,9 +9,9 @@ A toolbox: there's no single main function. Other files call these at different 
 - to_process(): returns the postings to work on this run, each one getting its
   description fetched, scored by the LLM and posted to Discord. A posting qualifies if
   it was posted in the last 7 days, hasn't been sent yet, and hasn't failed 3 times;
-  oldest first. The reasons for these rules are in PLAN.md (Step 2 for the 7 days,
-  Step 7 for the failures).
-- not written yet: mark_sent() (Step 6) and recording failures (Step 7)
+  oldest first. The reasons for these rules are in PLAN.md ("How a run works" for the 7 days,
+  Step 5 for the failures).
+- not written yet: mark_sent() (Step 4) and recording failures (Step 5)
 
 One connection per command, kept in this file, so other code calls these functions
 without passing a connection around and run() can stay `db.save_new(fetch())`.
@@ -35,26 +35,26 @@ DB_PATH = Path("data/jobfinder.db")
 # CREATE TABLE IF NOT EXISTS does nothing if the table is already there, even if
 # columns were changed here since. Changing a column needs the DB deleted once.
 #
-# Every column for Steps 3-6 is created now so the table doesn't need rebuilding.
-# Step 2 only fills the collector's columns; the rest stay NULL until the posting
+# Every column for Steps 2-5 is created now so the table doesn't need rebuilding.
+# Step 1 only fills the collector's columns; the rest stay NULL until the posting
 # has been processed and sent. Descriptions and LLM answers aren't stored: they
 # live in memory for one posting, and Discord is the record.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS postings (
     id                 INTEGER PRIMARY KEY,
-    -- Step 2: from the collector (the Posting fields)
+    -- Step 1: from the collector (the Posting fields)
     normalized_url     TEXT NOT NULL UNIQUE,  -- the dedupe key
     source             TEXT NOT NULL,
     company            TEXT NOT NULL,
     title              TEXT NOT NULL,
     location           TEXT,                  -- free text; several joined with "; "
     date_posted        TEXT,                  -- UTC, 'YYYY-MM-DD HH:MM'
-    -- Steps 3-6: saved when the posting is sent to Discord
+    -- Steps 2-4: saved when the posting is sent to Discord
     fetch_method       TEXT,                  -- plain, playwright or failed
     score              INTEGER,               -- 0-100, after the no-sponsorship penalty
     experience_level   TEXT,                  -- intern, new grad or experienced
     sent_to_discord_at TEXT,                  -- UTC, 'YYYY-MM-DD HH:MM'; NULL = not sent yet
-    -- Step 7: failures caused by the posting itself (not a service being down)
+    -- Step 5: failures caused by the posting itself (not a service being down)
     attempts           INTEGER NOT NULL DEFAULT 0,  -- at 3 the posting is skipped
     last_error         TEXT                   -- stage and what went wrong
 );

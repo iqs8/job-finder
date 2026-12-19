@@ -6,7 +6,7 @@ Each command calls a function. Some of those functions are written here, others 
 another file:
 
 - `collect` is written here because it's part of the pipeline (it downloads new
-  postings and saves them to the DB). `run`, the whole pipeline, will be too (Step 7).
+  postings and saves them to the DB). `run`, the whole pipeline, will be too (Step 5).
 - The dev commands (`simplify-test`, `fetch-test`) call functions in dev_commands.py.
   They're like bigger test functions: you run them by hand to try a stage on live
   sites and look at the output. They're not part of the pipeline, so they're kept
@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 def collect(dry_run: bool, use_etag: bool, chunk_bytes: int) -> None:
     """Gets new postings from Simplify and saves them to the DB.
 
-    Command: `jobfinder collect` (Step 2).
+    Command: `jobfinder collect` (Step 1b).
     Downloads the bottom of Simplify's listings.json (only if the file changed since
     last time), turns it into postings, and saves the ones not already in the DB.
     Saves: the new postings, and the file's fingerprint (ETag) so the next run can tell
@@ -59,7 +59,7 @@ def main() -> None:
     function. For example, `jobfinder fetch-test --from-db 3` ends up calling
     dev_commands.fetch_test(from_db=3).
 
-    This isn't the pipeline itself; that will be run() (Step 7). (pyproject.toml is
+    This isn't the pipeline itself; that will be run() (Step 5). (pyproject.toml is
     what connects the `jobfinder` command to this function.)
     """
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
