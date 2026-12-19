@@ -62,7 +62,7 @@ fetch()
 - `CHUNK_BYTES = 300_000`: about 400 postings, roughly a week of additions.
 - `TIMEOUT_SECONDS`, and an honest `USER_AGENT` that says it's a jobfinder script (GitHub is fine with bots; job sites in Step 2 aren't).
 - `TRACKING_PARAMS` (`ref`, `gh_src`, `source`), plus anything starting with `utm_`.
-- `SKIP_CATEGORIES`: empty for now.
+- `SKIP_CATEGORIES = {"Quant", "Product", "Hardware"}`: not software jobs I'd apply to; dropping them saves a page fetch and an LLM call each. Software and AI/ML/Data are kept (why AI/ML/Data: `docs/decisions.md`).
 
 **Details:**
 

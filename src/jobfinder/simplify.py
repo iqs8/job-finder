@@ -12,8 +12,9 @@ fetch() is the only function the rest of the program needs. Each run it:
    postings we already have. If it doesn't, more was added since the last run than
    fits in the chunk (say, the laptop was off for days), so it downloads a bigger one
    instead. This is a check for missed postings, not for new ones.
-4. Returns every open posting in the chunk (~350) as a list of Postings, each with its
-   link normalized (the dedupe key). It doesn't sort out which ones are new:
+4. Returns every open posting in the chunk whose category we keep (see
+   SKIP_CATEGORIES) as a list of Postings, each with its link normalized (the dedupe
+   key). It doesn't sort out which ones are new:
    db.save_new() takes this list, saves the ones not already in the `postings` table,
    and returns those.
 
@@ -55,9 +56,11 @@ MIN_OVERLAP = 3
 TIMEOUT_SECONDS = 30
 USER_AGENT = "jobfinder/0.1 (personal new-grad job alert script; python-urllib)"
 
-# Simplify's category labels to drop, e.g. {"Quant"}. Seen values:
-# "Software", "AI/ML/Data", "Hardware", "Product", "Quant".
-SKIP_CATEGORIES: set[str] = set()
+# Simplify's category labels to drop. Seen values: "Software", "AI/ML/Data",
+# "Hardware", "Product", "Quant". These three aren't software jobs I'd apply to, and
+# dropping them here saves a page fetch and an LLM call each. AI/ML/Data is kept on
+# purpose: it includes data-engineering jobs (docs/decisions.md, Step 1).
+SKIP_CATEGORIES: set[str] = {"Quant", "Product", "Hardware"}
 
 # Query params that only track where a click came from. Everything else is kept,
 # because some sites put the job ID in a param (gh_jid, opportunityId, ShowJob...).

@@ -128,13 +128,25 @@ def test_to_posting_skips_closed_and_hidden(change: dict) -> None:
     assert to_posting(RAW | change) is None
 
 
-def test_to_posting_skips_categories(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(simplify, "SKIP_CATEGORIES", {"Software"})
-    assert to_posting(RAW) is None
+@pytest.mark.parametrize("category", ["Quant", "Product", "Hardware"])
+def test_to_posting_skips_categories(category: str) -> None:
+    """Entries in a skipped category never become Postings, so they're never saved."""
+    assert to_posting(RAW | {"category": category}) is None
+
+
+@pytest.mark.parametrize("category", ["Software", "AI/ML/Data"])
+def test_to_posting_keeps_categories(category: str) -> None:
+    """Software and AI/ML/Data are kept and left to the LLM to score."""
+    p = to_posting(RAW | {"category": category})
+    assert p is not None
+    assert p.category == category
 
 
 def test_fixture_converts() -> None:
-    """Every open posting in the real slice converts without errors."""
+    """Every open posting in a kept category in the real slice converts without errors."""
     raws = parse_chunk(FIXTURE)
     postings = simplify.to_postings(raws)
-    assert len(postings) == sum(simplify.is_open(r) for r in raws)
+    kept = [
+        r for r in raws if simplify.is_open(r) and r.get("category") not in simplify.SKIP_CATEGORIES
+    ]
+    assert len(postings) == len(kept)

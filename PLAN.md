@@ -153,7 +153,7 @@ A           ← last posting we saw
 437 new     ← our piece: nothing we know at its start → retry bigger
 ```
 
-**The check.** We look at the start of **our piece** (not the whole file): its oldest quarter, about 110 of its ~400 postings. That's the part furthest from the bottom, where moved postings land (see the tricky cases below). If our piece reaches back far enough, many of those are postings we saved on an earlier run (normally about 90 of the 110). So the rule is: **at least 3 postings at the start of our piece must already be in the database.** Then we know nothing was missed.
+**The check.** We look at the start of **our piece** (not the whole file): its oldest quarter, about 110 of its ~400 postings. That's the part furthest from the bottom, where moved postings land (see the tricky cases below). If our piece reaches back far enough, many of those are postings we saved on an earlier run (normally about 55 of the 110). So the rule is: **at least 3 postings at the start of our piece must already be in the database.** Then we know nothing was missed.
 
 The file's total size doesn't matter here. It grows and shrinks as postings are added and deleted, but we only ever look at its end.
 
@@ -177,7 +177,7 @@ The file's total size doesn't matter here. It grows and shrinks as postings are 
 
   With a rule of 1, X alone would pass the check, and the 163 would be missed with no warning. A real overlap has about 90 known postings at the start; moved ones are 1, maybe 2. So 3 tells them apart. If 3 ever causes a retry we didn't need, the only cost is one 1 MB download.
 
-(Closed postings are never saved, so some of the start won't match even in a normal overlap. About 85% of entries are open, which still leaves far more than 3.)
+(Closed postings and skipped categories (1.4) are never saved, so some of the start won't match even in a normal overlap. About 85% of entries are open, and about 60% of those are in a category we keep, which still leaves far more than 3.)
 
 ### 1.4 Save the new ones
 
@@ -199,7 +199,7 @@ The fields:
 | `date_posted` | no | when the company posted it, always in UTC (one world time, so dates from different places compare correctly). Saved in the DB as `YYYY-MM-DD HH:MM`. Sources that only give a day use midnight. |
 | `category` | no | Simplify's label, like "Software". Used to skip some, never saved. |
 
-Entries Simplify marks closed or hidden are skipped here, so they never reach the database. So are categories we've chosen to skip (none for now).
+Entries Simplify marks closed or hidden are skipped here, so they never reach the database. So are categories we've chosen to skip: Quant, Product and Hardware. Software and AI/ML/Data are kept, and the LLM scores them (AI/ML/Data includes data-engineering jobs).
 
 **Cleaning up links.** The same job can show up with slightly different links, e.g. one with `?utm_source=simplify` on the end. Since the link is how we tell postings apart, we clean it up first:
 
@@ -288,7 +288,7 @@ Scoring happens inside the per-posting loop (see "How a run works"). As soon as 
 
 ### 3.1 Ask the LLM
 
-Send the LLM (Claude, through the Anthropic API) my resume, what I'm looking for (my preferences), and the posting: title, company, location and description. A very long description is cut to a set length first, longer than any real one we've seen, so one odd page can't cost a lot or go over the API's size limit. There's no rule-based filter before this: the LLM judges everything, including fit, seniority, field and location. It answers in a fixed format (JSON) with:
+Send the LLM (Claude, through the Anthropic API) my resume, what I'm looking for (my preferences), and the posting: title, company, location and description. A very long description is cut to a set length first, longer than any real one we've seen, so one odd page can't cost a lot or go over the API's size limit. The only filter before this is Simplify's category (1.4): the LLM judges everything else, including fit, seniority, field and location. It answers in a fixed format (JSON) with:
 
 - a **score** from 0 to 100: how well I fit. The LLM never sees my threshold, so it doesn't decide what counts as a match: our code does that in Step 4;
 - the **experience level**: `intern`, `new_grad` or `experienced`;

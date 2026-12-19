@@ -2,6 +2,10 @@
 
 Most decisions live in `PLAN.md` and `SPEC.md`, in the step they belong to. This file is only for gotchas and rejected alternatives that someone reading just those two could miss and undo by accident. Grouped by step, each line dated.
 
+## Step 1: Get new postings
+
+- 2026-12-18: Quant, Product and Hardware are skipped by Simplify category (`SKIP_CATEGORIES`) and never saved. AI/ML/Data is kept on purpose, even though many of its jobs are ML research: it also holds data-engineering jobs I'd apply to, so the LLM sorts them out. Rejected: skipping AI/ML/Data too. Known cost of skipping Hardware: its occasional firmware or embedded software jobs are dropped without the LLM seeing them.
+
 ## Step 2: Get each posting's description
 
 - 2026-12-02: Workday's plain-download 429 is a Cloudflare "enable JavaScript and cookies" bot check, not a rate limit. Rejected: changing headers or faking a browser fingerprint to get past it (getting around their bot protection, and brittle). Workday goes straight to the browser, which passes the check honestly.
