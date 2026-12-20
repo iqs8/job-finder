@@ -7,7 +7,7 @@ another file:
 
 - `collect` is written here because it's part of the pipeline (it downloads new
   postings and saves them to the DB). `run`, the whole pipeline, will be too (Step 5).
-- The dev commands (`simplify-test`, `fetch-test`) call functions in dev_commands.py.
+- The dev commands (`simplify-test`, `fetch-test`, `score-test`) call functions in dev_commands.py.
   They're like bigger test functions: you run them by hand to try a stage on live
   sites and look at the output. They're not part of the pipeline, so they're kept
   separate, and they never change the DB. (They're not in tests/ either: those are
@@ -63,6 +63,9 @@ def main() -> None:
     what connects the `jobfinder` command to this function.)
     """
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # The HTTP library under anthropic logs every request at INFO ("HTTP Request:
+    # POST ... 200 OK"). Only show its warnings and errors, so problems still appear.
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(
         prog="jobfinder",
         description="Find new-grad software jobs, score them against your resume, and post them to Discord.",
@@ -106,6 +109,23 @@ def main() -> None:
     )
     ft.add_argument("--no-browser", action="store_true", help="trafilatura only, no Playwright fallback")
 
+    sc = commands.add_parser(
+        "score-test", help="score saved texts, a few DB postings or given links with the real LLM and print the answers (writes nothing)"
+    )
+    sc_source = sc.add_mutually_exclusive_group(required=True)
+    sc_source.add_argument(
+        "files", nargs="*", type=Path, default=[],
+        help="saved texts in fetch-test's format (first line the link), e.g. data/score-test/*.txt",
+    )
+    sc_source.add_argument(
+        "--from-db", type=int, metavar="N",
+        help=f"score the N oldest waiting postings, fetching each description live (at most {dev_commands.SCORE_TEST_MAX})",
+    )
+    sc_source.add_argument(
+        "--url", nargs="+", metavar="LINK",
+        help="score these links (paste them as they are), fetching each description live",
+    )
+
     # Read what was typed, then call the function for that command.
     args = parser.parse_args()
     if args.command == "simplify-test":
@@ -114,6 +134,8 @@ def main() -> None:
         collect(args.dry_run, not args.ignore_etag, args.chunk_bytes)
     elif args.command == "fetch-test":
         dev_commands.fetch_test(args.urls_file, args.from_db, not args.no_browser)
+    elif args.command == "score-test":
+        dev_commands.score_test(args.files, args.from_db, args.url)
     else:
         parser.print_help()
 

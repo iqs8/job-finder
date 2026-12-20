@@ -292,6 +292,18 @@ Send the LLM (Claude, through the Anthropic API) my resume, what I'm looking for
 
 We start with Claude Haiku, the cheapest model; 3.5 checks whether it's good enough.
 
+**Paying less for the part that never changes: prompt caching.** Every request has two parts. The first is the same every time: the instructions (`prompt.md`), my resume and my preferences, about 3,900 tokens. The second is the posting, which is different every time. Without help, the API would charge full price to read that same first part again for every posting.
+
+The API can remember the start of a request for a short while. This is called **prompt caching**, and the remembered part is the **cache**. It works like this:
+
+- We mark where the unchanging part ends. The first request after a while sends it as usual, and the API saves it. That costs a little extra: 1.25× the normal input price, once.
+- For the next 5 minutes, any request that starts with exactly the same text reads that part from the cache at a tenth of the normal price (0.1×). Each read restarts the 5 minutes.
+- The match goes from the very start, and any change, even one letter, means no match. That's why the unchanging part goes first and the posting goes last. Editing my resume or the prompt is fine: the next request just saves the new version once.
+
+So in a run, postings come seconds apart: the first one saves the cache and the rest read it. Runs are 15 minutes apart, so the cache has expired by the next run, and each run that has postings to score saves it once again.
+
+Measured Dec 19, 2026 on 5 saved texts: the first request wrote 3,892 tokens to the cache, and the other four each read the same 3,892 back. A posting cost about $0.0002–0.0007 (mostly depending on how long its description is), roughly half of what it would cost without the cache. The amounts are tiny either way; caching is still worth it because it's one setting and makes nothing harder. (A 1-hour cache also exists and would last between runs, but saving it costs 2× instead of 1.25×; at these prices the difference is a few cents a day, so we keep the 5-minute one.)
+
 It answers in a fixed format (JSON). We send the API the exact shape the answer must have (which fields, and which values each can take), and the API holds the model to it, so a field can't go missing and a place can't be made up. When the answer comes back, our code still checks every field (e.g. the score is a whole number from 0 to 100), because an answer cut off partway, or a refusal, can still be wrong. An answer that fails the check counts as a bad answer (3.3).
 
 **How the answer is described and checked: pydantic.** Pydantic is a Python library for describing data and checking it. We write the answer's shape once, as a small class listing each field and what it may hold (the score is a whole number from 0 to 100, the place is one from the list below, and so on). That one description does two jobs, both about the **answer** (the request we send is just text):
@@ -378,7 +390,8 @@ It uses the saved descriptions, not the live links. A live page can change or cl
 
 ### Built in two parts
 
-- **3a.** Scoring (3.1 to 3.4), the settings files, and a dev command, `jobfinder score-test`, for the hand checks below. It scores a few saved texts, or the oldest N waiting postings (at most 20, so never the whole database), and prints each answer with its token count and cost. It saves nothing and posts nothing.
+- **3a.** Scoring (3.1 to 3.4), the settings files, and a dev command, `jobfinder score-test`, for the hand checks below. It scores a few saved texts, the oldest N waiting postings (at most 20, so never the whole database), or links I paste in. For each one it prints what went in (company, title, location, date, link, the start of the description) and what came out (score, page kind, level, place, flags, reason, token count and cost), then a summary table of all of them. It saves nothing to the database and posts nothing.
+  - **Trying it on real postings:** first pick the postings with a quick database query (e.g. Canadian postings from the last 5 days), then paste their links into `score-test`. It fetches and scores them one at a time, like a real run. It keeps a copy of each description it fetched, so the same texts can be scored again after a prompt change.
 - **3b.** A dev command that scores the hand-picked list and prints a table of the results (3.5).
 
 **Done when:**

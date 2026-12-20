@@ -11,6 +11,7 @@ A toolbox: there's no single main function. Other files call these at different 
   it was posted in the last 7 days, hasn't been sent yet, and hasn't failed 3 times;
   oldest first. The reasons for these rules are in PLAN.md ("How a run works" for the 7 days,
   Step 5 for the failures).
+- find_by_url(): one posting by its link (score-test uses it to name a saved text)
 - not written yet: mark_sent() (Step 4) and recording failures (Step 5)
 
 One connection per command, kept in this file, so other code calls these functions
@@ -179,17 +180,30 @@ def to_process(now: datetime | None = None) -> list[Posting]:
         """,
         (since, MAX_ATTEMPTS),
     ).fetchall()
-    return [
-        Posting(
-            source=source,
-            company=company,
-            title=title,
-            normalized_url=url,
-            location=location,
-            date_posted=_parse_date(date_posted),
-        )
-        for source, company, title, url, location, date_posted in rows
-    ]
+    return [_to_posting(row) for row in rows]
+
+
+def _to_posting(row: tuple) -> Posting:
+    """A (source, company, title, normalized_url, location, date_posted) row → Posting."""
+    source, company, title, url, location, date_posted = row
+    return Posting(
+        source=source,
+        company=company,
+        title=title,
+        normalized_url=url,
+        location=location,
+        date_posted=_parse_date(date_posted),
+    )
+
+
+def find_by_url(normalized_url: str) -> Posting | None:
+    """The posting with this link, or None. Used by score-test to fill in a saved
+    text's company, title and location."""
+    row = _db().execute(
+        "SELECT source, company, title, normalized_url, location, date_posted FROM postings WHERE normalized_url = ?",
+        (normalized_url,),
+    ).fetchone()
+    return _to_posting(row) if row else None
 
 
 def has_source(source: str) -> bool:

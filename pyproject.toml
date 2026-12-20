@@ -4,7 +4,10 @@ version = "0.1.0"
 description = "Finds new-grad software jobs, scores them against my resume with an LLM, and posts them to Discord."
 requires-python = ">=3.12"
 dependencies = [
+    "anthropic>=2.23.0",
     "playwright>=1.65.3",
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.5",
     "trafilatura>=2.4.0",
 ]
 

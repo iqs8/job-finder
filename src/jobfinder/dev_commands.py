@@ -1,19 +1,25 @@
-"""Commands for trying stages out by hand during development: simplify-test, fetch-test.
+"""Commands for trying stages out by hand during development: simplify-test,
+fetch-test, score-test.
 
 These aren't part of the pipeline: run() never calls them. They run a stage against
 live sites and print what came back, so you can see how it behaves before wiring it in.
-They never write to the DB. __main__.py parses the arguments and calls them here, which
+They never write to the DB or post to Discord. (score-test does call the real LLM,
+which costs a little: that's the point of a hand check.) __main__.py parses the arguments and calls them here, which
 keeps __main__.py down to the real commands.
 """
 
 import logging
+import textwrap
 import time
 from collections import Counter
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from jobfinder import db, get_posting_text, simplify
+from jobfinder import config, db, get_posting_text, score, simplify
+from jobfinder.config import Prices
+from jobfinder.models import Posting
 
 log = logging.getLogger(__name__)
 
@@ -171,3 +177,237 @@ def fetch_test(urls_file: Path | None, from_db: int | None, use_browser: bool) -
           + f" (and {methods['retry']} site down for now, would retry next run)")
     print(f"HTML and text saved in {FETCH_TEST_DIR}/. Nothing written to the DB.")
     log.info("fetch-test methods: %s", dict(methods))
+
+
+# The most postings score-test --from-db will score, so it never runs on the whole DB.
+# 20 is enough to see a spread of scores and costs a few cents at most.
+SCORE_TEST_MAX = 20
+
+# Long text (the reason, the description preview) is wrapped to this many characters
+# per line, so it reads well in a normal-width terminal.
+LINE_WIDTH = 100
+
+# How much of the description score-test shows: enough to see it's the right job.
+PREVIEW_CHARS = 200
+
+LABEL = "  {:<14}"  # the label column in score-test's INPUT and OUTPUT blocks
+
+# Where score-test saves each description it fetches live, in fetch-test's format, so
+# the same texts can be read in full or scored again later. Emptied at the start of
+# each live run: copy it elsewhere to keep a run.
+SCORE_TEST_RUN_DIR = Path("data/score-test/last-run")
+
+
+@dataclass
+class _TestItem:
+    """One posting for score-test: the posting, its text (None = fetch it live), and
+    what happened to it, filled in as it goes."""
+
+    posting: Posting
+    text: str | None
+    in_db: bool
+    text_from: str = ""  # e.g. "fetched live (plain)" or "saved file data/score-test/x.txt"
+    result: score.Result | None = None
+    problem: str = ""  # why it wasn't scored, e.g. "no description (171 chars)"
+
+
+def _find_posting(link: str) -> tuple[Posting, bool]:
+    """The posting for a link, from the DB if it's there (tried cleaned up, then as
+    typed). If not, a posting with only the link, and company and title 'unknown'."""
+    clean = simplify.normalize_url(link.strip())
+    found = db.find_by_url(clean) or db.find_by_url(link.strip())
+    if found:
+        return found, True
+    return Posting(source="score-test", company="unknown", title="unknown", normalized_url=clean), False
+
+
+def _read_saved_text(path: Path) -> _TestItem:
+    """A saved text in fetch-test's format: first line the link, then the text."""
+    link, _, text = path.read_text().partition("\n")
+    posting, in_db = _find_posting(link)
+    return _TestItem(posting, text.strip(), in_db, text_from=f"saved file {path}")
+
+
+def _line(label: str, value: str) -> None:
+    """One 'Label:   value' line, with long values wrapped under the value column."""
+    prefix = LABEL.format(label + ":" if label else "")  # no label: the value just continues the line above
+    # Never split a word or a link across lines, so links stay whole to copy.
+    print(textwrap.fill(value, LINE_WIDTH, initial_indent=prefix, subsequent_indent=" " * len(prefix),
+                        break_long_words=False, break_on_hyphens=False))
+
+
+def _cost_text(usage: score.Usage, prices: Prices | None) -> str:
+    dollars = score.cost(usage, prices)
+    money = "cost unknown (no prices in config.yaml)" if dollars is None else f"${dollars:.5f}"
+    return (f"{money}   (input {usage.input:,} · cache write {usage.cache_write:,}"
+            f" · cache read {usage.cache_read:,} · output {usage.output:,} tokens)")
+
+
+def _flags(answer: score.Answer) -> str:
+    flags = [name for name, on in (("clearance/citizenship", answer.clearance_or_citizenship),
+                                   ("no sponsorship", answer.no_sponsorship)) if on]
+    return ", ".join(flags) or "none"
+
+
+def _print_input(item: _TestItem) -> None:
+    p = item.posting
+    note = "" if item.in_db else " (not in the DB)"
+    print("INPUT")
+    _line("Company", p.company + note)
+    _line("Title", p.title + note)
+    _line("Location", p.location or "not given")
+    _line("Posted", p.date_posted.strftime("%Y-%m-%d") if p.date_posted else "-")
+    _line("Link", p.normalized_url)
+
+
+def _print_description(item: _TestItem) -> None:
+    text = item.text or ""
+    _line("Description", f"{len(text):,} chars, {item.text_from}")
+    preview = " ".join(text[:PREVIEW_CHARS].split())
+    if preview:
+        _line("", f'"{preview}…"')
+
+
+def _print_output(item: _TestItem, settings: config.Settings) -> None:
+    print("OUTPUT")
+    if item.result is None:
+        _line("Not scored", item.problem)
+        return
+    a = item.result.answer
+    if a.page_kind != "ok":
+        match = "(not a job description, so never a match)"
+    elif a.score >= settings.threshold:
+        match = f"match (threshold {settings.threshold})"
+    else:
+        match = f"not a match (threshold {settings.threshold})"
+    _line("Score", f"{a.score} / 100   {match}")
+    _line("Page", a.page_kind)
+    _line("Level", a.experience_level)
+    _line("Place", a.place or "none")
+    _line("Flags", _flags(a))
+    _line("Reason", a.reason)
+    _line("Cost", _cost_text(item.result.usage, settings.prices))
+    if item.result.tries > 1:
+        _line("Note", f"needed {item.result.tries} tries: the first answer was bad")
+
+
+def _print_summary(items: list[_TestItem], total: score.Usage, settings: config.Settings) -> None:
+    print(f"\n━━━ Summary {'━' * 40}")
+    print(f"{'#':>3}  {'score':>5}  {'page':<14} {'level':<11} {'place':<12} {'flags':<22}  company – title")
+    for i, item in enumerate(items, 1):
+        name = f"{item.posting.company} – {item.posting.title}"
+        if item.result is None:
+            # The problem up to its first ";" or ":" is short enough for the table (the
+            # full text is in the posting's OUTPUT block above).
+            short = item.problem.split(";")[0].split(":")[0]
+            print(f"{i:>3}  {'-':>5}  {'not scored: ' + short:<62}  {name}")
+            continue
+        a = item.result.answer
+        flags = _flags(a) if a.clearance_or_citizenship or a.no_sponsorship else "-"
+        print(f"{i:>3}  {a.score:>5}  {a.page_kind:<14} {a.experience_level:<11} {a.place or '-':<12} {flags:<22}  {name}")
+    scored = sum(item.result is not None for item in items)
+    print(f"\nScored {scored} of {len(items)}. Total {_cost_text(total, settings.prices)}")
+    print("Nothing saved to the DB, nothing posted.")
+
+
+def score_test(files: list[Path], from_db: int | None, urls: list[str] | None = None) -> None:
+    """Scores a few postings with the real LLM and prints what went in and what came
+    out, so I can review them by hand. Saves nothing.
+
+    Command (Step 3a), three ways to pick the postings:
+    - `jobfinder score-test FILE...`: saved texts in fetch-test's format (first line
+      the link, then the text), e.g. data/score-test/*.txt.
+    - `jobfinder score-test --from-db N`: the N oldest waiting postings (at most 20).
+    - `jobfinder score-test --url LINK...`: these links, pasted as they are; looked up
+      in the DB cleaned up, then as typed.
+    With --from-db and --url, each description is fetched live first, like the
+    pipeline will. Company, title and location come from the DB; a link that isn't
+    there is still scored, with them shown as "unknown (not in the DB)".
+    Prints: how many postings it will test; then for each, an INPUT block (company,
+    title, location, date, link, description length and its first 200 chars) and an
+    OUTPUT block (score and whether it's a match, page kind, level, place, flags,
+    reason, cost and tokens); then a summary table and the total cost. Starts with a
+    numbered list of all the postings and their links.
+    Saves: with --from-db and --url, each fetched description to data/score-test/last-run/
+    (emptied first), in fetch-test's format, so it can be read or scored again.
+    Nothing to the DB, and it posts nothing. It does call the real API, so it costs
+    a little (well under a cent per posting with Haiku).
+    """
+    if from_db is not None and not 1 <= from_db <= SCORE_TEST_MAX:
+        print(f"--from-db must be from 1 to {SCORE_TEST_MAX}, so it never runs on the whole DB.")
+        return
+    try:
+        settings = config.load()
+    except config.ConfigError as e:
+        print(f"Settings problem: {e}")
+        return
+
+    db.open_db(dry_run=True)  # read only
+    try:
+        if from_db is not None:
+            items = [_TestItem(p, None, True) for p in db.to_process()[:from_db]]
+            picked = f"the {len(items)} oldest waiting postings in the DB"
+        elif urls:
+            items = [_TestItem(posting, None, in_db) for posting, in_db in map(_find_posting, urls)]
+            picked = "the links given"
+        else:
+            items = [_read_saved_text(path) for path in files]
+            picked = "saved texts"
+    finally:
+        db.close()
+
+    live = any(item.text is None for item in items)
+    print(f"Testing {len(items)} posting{'s' if len(items) != 1 else ''} ({picked}). "
+          f"Model {settings.model}, effort {settings.effort}.")
+    print(("Each one: fetch the description live, then score it. " if live else "Each one: score the saved text. ")
+          + "Nothing saved to the DB, nothing posted.")
+    if live:
+        print(f"Fetched descriptions are saved in {SCORE_TEST_RUN_DIR}/ (emptied first).")
+        SCORE_TEST_RUN_DIR.mkdir(parents=True, exist_ok=True)
+        for old in SCORE_TEST_RUN_DIR.glob("*.txt"):  # last run's texts, so runs don't mix
+            old.unlink()
+
+    # All the postings up front, with their links, so I can open them while reading.
+    # The numbers match the "N of M" blocks and the summary table.
+    print()
+    for i, item in enumerate(items, 1):
+        p = item.posting
+        print(f"{i:>3}. {p.company} – {p.title} ({p.location or 'no location'})")
+        print(f"     {p.normalized_url}")
+
+    client = score.make_client(settings)
+    total = score.Usage()
+    try:
+        for i, item in enumerate(items, 1):
+            print(f"\n━━━ {i} of {len(items)} {'━' * 40}")
+            _print_input(item)
+            if item.text is None:  # get the description now, like the pipeline
+                try:
+                    text, method = get_posting_text.fetch(item.posting)
+                except get_posting_text.SiteUnavailable as e:
+                    item.problem = f"site down for now: {e}"
+                    _print_output(item, settings)
+                    continue
+                item.text, item.text_from = text, f"fetched live ({method})"
+                saved = SCORE_TEST_RUN_DIR / f"{i:02}-{urlsplit(item.posting.normalized_url).hostname}.txt"
+                saved.write_text(f"{item.posting.normalized_url}\n\n{text}")
+                if method == "failed":
+                    _print_description(item)
+                    item.problem = f"no usable description ({len(text):,} chars); would go to \"couldn't fetch posting\""
+                    _print_output(item, settings)
+                    continue
+            _print_description(item)
+            try:
+                item.result = score.score(item.posting, item.text, settings, client)
+            except (score.BadAnswer, score.ApiUnavailable) as e:
+                item.problem = f"{type(e).__name__}: {e}"
+                total.add(e.usage)
+            else:
+                total.add(item.result.usage)
+            _print_output(item, settings)
+    except score.SetupBroken as e:
+        print(f"\nSetup problem, stopping: {e}")
+    finally:
+        get_posting_text.close()
+
+    _print_summary(items, total, settings)

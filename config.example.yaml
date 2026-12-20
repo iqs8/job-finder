@@ -1,2 +1,29 @@
-# Settings template. Copy to config.yaml and fill in; config.yaml is gitignored
-# because it holds your name, resume path and Discord ID. (Keys added in Step 3.)
+# Settings template. Copy to config.yaml and fill in. config.yaml is gitignored
+# because it points to your resume and holds your own choices.
+# Secrets (the API key) go in .env, never here.
+
+# Your resume and what you're looking for, as markdown files. Only the paths are
+# here, so you can edit the files without touching this one.
+resume: data/resume.md
+preferences: data/preferences.md
+
+# The LLM that scores postings. Haiku is the cheapest; Step 3b checks it's good enough.
+model: claude-haiku-5-5
+
+# How hard the model thinks: low, medium, high, xhigh or max. More thinking costs
+# more output tokens. medium is Haiku 5.5's default; 3b can try low.
+effort: medium
+
+# A score at or above this is a match: it gets the match tag and pings you (Step 4).
+# 70 is a placeholder until 3b checks real scores and sets it.
+threshold: 70
+
+# The model's prices, in dollars per million tokens, from Anthropic's pricing page.
+# Leave any blank and scoring prints "cost: unknown".
+# Claude Haiku 5.5 as of Dec 2026 (prompts up to 100K tokens):
+#   input 0.10, output 0.50, cache_write 0.125, cache_read 0.01
+prices:
+  input:
+  output:
+  cache_write:
+  cache_read:

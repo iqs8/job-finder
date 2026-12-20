@@ -238,25 +238,118 @@ fetch(posting)
 
 ## Step 3: Score each posting
 
-**Notes for when we get there:**
+### 3a: Scoring, settings and `score-test`
 
-- Put the resume and preferences in the cached part of the prompt (the part the API can reuse between calls, which makes them cheaper).
-- `MAX_DESCRIPTION_CHARS = 10_000` in `score.py`, with a log warning on every cut. Measured Dec 18, 2026 on the 25 saved texts in `data/fetch-test/`: median about 4,900 chars, longest about 10,300 (J&J's Workday page). 10,000 cuts only J&J's last ~300 chars (accommodation note, privacy links).
-- Only `score` and `experience_level` are saved, once the posting is sent.
-- **Settings: a `Settings` dataclass** in `config.py`, returned by `load()`. Fields: resume text, preferences text, model, effort, threshold, prices. Why a dataclass and not a dict: other files write `settings.model`, so a typo is flagged by the editor instead of failing mid-run as `config["modle"]` would; `load()` reads and checks everything once at the start; tests can build a fake `Settings` and pass it to `score()` without a real `config.yaml`.
-- `config.yaml` has no `name`: the resume already has it, and Step 4 pings by Discord user ID. `resume` and `preferences` are paths (`data/resume.md`, `data/preferences.md`); `load()` reads the files. `model: claude-haiku-5-5`, `effort: medium` (Haiku 5.5's default; 3b can try `low`). `prices`: four fields in dollars per million tokens (`input`, `output`, `cache_write`, `cache_read`), blank in the example. Four, not two plus fixed multipliers, because the cache ratios differ by model. Any blank → "cost: unknown".
-- If `config.yaml`, the resume, the preferences or `ANTHROPIC_API_KEY` is missing, `load()` stops with a clear message (e.g. copy `config.example.yaml` to `config.yaml` and fill it in). `.env.example` lists the same secret names as `.env`, with no values.
-- **The answer: a pydantic model, `Answer`,** in `score.py` (pydantic is a library that turns data into a Python object with typed fields and checks every field on the way in). It's only for the **response**; the request is built as plain text. It does two jobs:
-  1. Its JSON schema is sent with the request as `output_config.format` (structured outputs), so the API holds the model to that shape: every field present, `place` and `experience_level` from their lists.
-  2. `Answer.model_validate_json()` reads the answer text into an `Answer` and checks it (e.g. `score` 0–100). Needed even with the schema: an answer cut off at `max_tokens`, or a refusal, isn't valid JSON, and a schema may not enforce every rule. A failed check is a bad answer: ask once more, then `BadAnswer`.
+**Files:** `config.py`, `score.py`, `prompt.md`, `db.py` (`find_by_url()`), `dev_commands.py` (`score-test`), `__main__.py`, `config.example.yaml`, `.env.example`, `pyproject.toml`, `tests/test_score.py`.
 
-  Field order: `page_kind`, `experience_level`, the two flags, `place`, `reason`, then `score` last, so the model works through the posting before giving a number.
-- Use `client.messages.create()` with `output_config`, not the library's `messages.parse()` helper: we need to own the "bad answer → ask once more" path (`PLAN.md` 3.3), and tests fake a plain text response.
-- The three kinds of failure (`PLAN.md` 3.3) follow the same pattern as `SiteUnavailable` and `BrowserUnavailable` in `get_posting_text.py`: `BadAnswer` (bad JSON or failed check twice, cut off at `max_tokens`, `stop_reason == "refusal"`, a `400`), `ApiUnavailable` (`5xx`, `429`, timeout, connection error), `SetupBroken` (`401`/`403` bad key, `404` unknown model).
-- Prompt layout: system = `prompt.md`, then the resume, then the preferences, marked for caching (Haiku 5.5 caches from 512 tokens). User message = title, company, location, then the description.
-- Dev command `jobfinder score-test FILE...` or `--from-db N` (N required, at most 20). Files use `fetch-test`'s format (first line the link, then the text); company, title and location come from the DB if the link is there, else "unknown". `--from-db` fetches each description live with `get_posting_text.fetch()`. Prints every answer field, tokens (input, cache write, cache read, output) and cost, then totals. Nothing saved.
-- Hand-check texts live in `data/score-test/`, not `data/fetch-test/`: `fetch-test` deletes that folder's files every run. Gruve's non-job text is rebuilt with `extract()` on the saved pre-2c outer page (`06-gruve.ai.html`, 897 chars of menus); the closed page is an old Workday link from the DB that has since closed.
-- Libraries to add to `pyproject.toml`: `anthropic` (brings `pydantic`), `pyyaml`, `python-dotenv`.
+Builds `PLAN.md` 3.1 to 3.4, plus the `jobfinder score-test` dev command for the hand checks.
+
+**What gets built:**
+
+| File | Function | Kind | What it does |
+|---|---|---|---|
+| `config.py` | `load()` | pipeline | reads `config.yaml`, the resume and preferences files it points to, and `.env`; checks them; returns a `Settings`. Raises `ConfigError` saying what to fix |
+| `config.py` | `Settings`, `Prices` | pipeline | the settings as named fields (resume and preferences as text, model, effort, threshold, prices, API key); the four prices. `Settings` hides the API key when printed |
+| `config.py` | `ConfigError` | pipeline | something is missing or wrong in the settings |
+| `score.py` | `score(posting, text, settings, client)` | pipeline | **what `run()` will call.** Sends one posting, asks once more on a bad answer, returns a `Result`. Raises `BadAnswer`, `ApiUnavailable` or `SetupBroken` |
+| `score.py` | `Answer` | pipeline | the pydantic model of the answer: its schema is sent with the request, and it checks the answer that comes back |
+| `score.py` | `Result`, `Usage` | pipeline | the answer, the tokens used (all calls, the retry included) and how many tries it took; the four token counts |
+| `score.py` | `cost()` | pipeline | tokens × prices in dollars, or `None` if a price isn't set |
+| `score.py` | `system_prompt()`, `user_message()` | pipeline | the cached system part (`prompt.md` + resume + preferences); the posting part (title, company, location, description cut to `MAX_DESCRIPTION_CHARS`) |
+| `score.py` | `make_client()` | pipeline | one API client per run, with our timeout |
+| `score.py` | `BadAnswer`, `ApiUnavailable`, `SetupBroken` | pipeline | the three kinds of failure (`PLAN.md` 3.3), all subclasses of `ScoringFailed`, each carrying the tokens the failed calls used |
+| `prompt.md` | | pipeline | the instructions to the LLM: page kinds, levels, flags, the place table and order, the reason, the score bands |
+| `db.py` | `find_by_url()` | dev command | one posting by its link (`score-test` names a saved text with it) |
+| `dev_commands.py` | `score_test()` | dev command | `jobfinder score-test FILE...`, `--from-db N` (N from 1 to 20) or `--url LINK...`. Prints how many it will test and a numbered list of them with their links, then per posting an INPUT block (company, title, location, date, link, description length and first 200 chars) and an OUTPUT block (score and match against the threshold, page kind, level, place, flags, reason, cost and tokens), then a summary table and the total. With `--from-db` and `--url`, saves each fetched description to `data/score-test/last-run/` (`SCORE_TEST_RUN_DIR`, emptied at the start of each live run) in `fetch-test`'s format, so a run can be read in full or scored again. Nothing to the DB, posts nothing |
+| `tests/test_score.py` | | test | good answers, the request's shape, the retry, each failed check, each kind of failure, the cut, the cost, `config.load()`'s errors. A fake client stands in for the API |
+
+**How it runs:**
+
+```
+score(posting, text, settings, client)
+ ├─ system_prompt()           prompt.md + resume + preferences, one block marked for caching
+ ├─ user_message()            title, company, location, description (cut at 10,000, logged)
+ └─ up to MAX_TRIES (2) times:
+     ├─ _call()               client.messages.create() with output_config {effort, format}
+     │                         library errors → BadAnswer / ApiUnavailable / SetupBroken (no retry here)
+     ├─ _usage()              add this call's tokens
+     └─ _read_answer()        refusal or max_tokens → bad; else Answer.model_validate_json()
+                               bad → log a warning, ask once more; twice → BadAnswer
+```
+
+```
+score_test(files, from_db, urls)
+ ├─ check N is 1–20, then config.load()
+ ├─ db (read only): to_process()[:N], or _find_posting() for each link / each file's first line
+ ├─ print how many, score.make_client()
+ ├─ per posting: print INPUT
+ │   ├─ get_posting_text.fetch()      only --from-db and --url (files have their text)
+ │   ├─ score.score()
+ │   └─ print OUTPUT
+ │   SiteUnavailable / failed fetch / BadAnswer / ApiUnavailable: shown as "Not scored", go on
+ │   SetupBroken: print and stop
+ └─ get_posting_text.close(), _print_summary()
+```
+
+**Settings:**
+
+- `config.yaml` (template `config.example.yaml`): `resume: data/resume.md`, `preferences: data/preferences.md` (paths; `load()` reads the files), `model: claude-haiku-5-5`, `effort: medium` (Haiku 5.5's default; 3b can try `low`), `threshold: 70` (a placeholder until 3b), `prices:` four fields in dollars per million tokens, blank in the template. Haiku 5.5's are 0.10 input, 0.50 output, 0.125 cache write, 0.01 cache read (Dec 2026, prompts up to 100K tokens). Four fields, not two plus fixed multipliers, because the cache ratios differ by model. Any blank → "cost: unknown". No `name`: the resume has it, and Step 4 pings by Discord user ID.
+- `.env` (template `.env.example`): `ANTHROPIC_API_KEY`.
+- `score.py`:
+  - `MAX_DESCRIPTION_CHARS = 10_000`: measured Dec 18, 2026 on the 25 saved texts in `data/fetch-test/`: median about 4,900 chars, longest about 10,300 (J&J's Workday page). 10,000 cuts only J&J's last ~300 chars (accommodation note, privacy links). Every cut is logged.
+  - `MAX_TOKENS = 16_000`: the answer is a few hundred tokens; the rest is room for thinking, which counts toward it. Only tokens written are billed.
+  - `TIMEOUT_SECONDS = 120`: Haiku answers in seconds; the library's default (10 minutes) could hang a run.
+  - `MAX_TRIES = 2`: the first try and one more (`PLAN.md` 3.3).
+- `dev_commands.py`: `SCORE_TEST_MAX = 20`: `--from-db` never runs on the whole DB.
+- Libraries added: `anthropic` (brings `pydantic`), `pyyaml`, `python-dotenv`.
+
+**Details:**
+
+- **The answer.** `Answer`'s fields, in the order the model writes them: `page_kind` (`ok`, `closed`, `too_little`, `not_a_job_page`), `experience_level` (`intern`, `new_grad`, `experienced`), `clearance_or_citizenship`, `no_sponsorship`, `place` (one of the 8 places in `PLAN.md` 3.1, or `null`; `canada other` keeps its space, to match the Discord tag), `reason`, `score` (0–100) last, so the model works through the posting before giving a number. Unknown fields are refused (`extra="forbid"`). `Answer` has no docstring on purpose: it would be copied into the schema the model sees.
+- **The schema we send** is `anthropic.transform_schema(Answer)`, worked out once (`ANSWER_SCHEMA`). It adds `additionalProperties: false` and moves rules the API doesn't enforce (score's `minimum`/`maximum`) into the field's description. `Answer` still checks them when the answer comes back, so an out-of-range score is a bad answer.
+- `client.messages.create()`, not `messages.parse()`: we own the "bad answer → ask once more" path, and tests fake a plain response.
+- **Thinking:** not set, so Haiku 5.5 runs adaptive thinking (its default); `effort` in `output_config` sets how much. Turning it off is the wrong lever: lower effort instead. Thinking blocks come before the answer, so text is read by block type, not position.
+- **Caching** (`PLAN.md` 3.1 explains it): the system block (about 8,300 chars of prompt, resume and preferences) is marked `cache_control: ephemeral` (5 minutes, renewed on each use). Haiku 5.5 caches from 512 tokens. Within a run, postings come seconds apart, so all but the first read it at a tenth of the input price. Runs are 15 minutes apart, so each run writes it once (1.25× input price). Measured Dec 19, 2026: the cached part is 3,892 tokens, about twice what the 8,300 chars alone suggest; the answer's schema, which goes with every request, is likely most of the rest. First posting $0.00068 (cache write), later ones $0.00016–0.00071 (cache read), 5 texts $0.0022 in all.
+- **The three kinds of failure:**
+
+  | Kind | From |
+  |---|---|
+  | `BadAnswer` | a bad answer twice (invalid JSON, a failed check, `stop_reason` `max_tokens` or `refusal`); a `400` or other `4xx` not below |
+  | `ApiUnavailable` | `429`, `408`, `5xx` (including `529` overloaded), timeout, connection error |
+  | `SetupBroken` | `401` bad key, `403` key not allowed, `404` unknown model, `402` out of credit |
+
+  API errors aren't retried by `score()`: the library already retries `429`, `5xx` and connection errors twice (with waits) before raising. A `400` would fail the same way again.
+- `score()` never stores anything; the caller passes the answer on (Step 4). Only `score` and `experience_level` will be saved, once the posting is sent.
+- `score-test` files use `fetch-test`'s format (first line the link, then the text). For files and `--url`, company, title and location come from the DB if the link (normalized with `simplify.normalize_url()`, then as typed) is there; if not, the link is still scored, with company and title "unknown" (shown as "unknown (not in the DB)"). `--from-db` and `--url` fetch each description live with `get_posting_text.fetch()`; `failed` fetches aren't scored, as in the pipeline. "match" in the output is only score ≥ `threshold` on an `ok` page, for review; Step 4 decides it for real. Long values are wrapped at `LINE_WIDTH = 100` without splitting words or links.
+- **Hand-check texts** live in `data/score-test/`, not `data/fetch-test/` (`fetch-test` deletes that folder's files every run):
+  - `gruve-outer-page.txt`: `extract()` on the saved pre-2c outer page (`06-gruve.ai.html`): 897 chars of menus and marketing → expect `not_a_job_page`.
+  - `omnicom-closed-workday.txt`: a Workday posting Simplify marks closed: a cookie notice, then "The page you are looking for doesn't exist." (1,870 chars, enough to pass Step 2) → expect `closed`.
+  - `rbc-senior-sre.txt`, `l3harris-associate-swe.txt`, `jj-postdoc-long.txt`: normal postings → expect `ok` (RBC: a good role but senior; L3Harris: likely the clearance flag; J&J: cut at 10,000 chars).
+- **Closed Workday pages.** A closed Workday posting shows "The page you are looking for doesn't exist." Usually that page is under 500 chars, so Step 2 ends it as `failed` before scoring. Only with a long cookie notice (Omnicom) does it reach the LLM, which `prompt.md` tells to call it `closed`. Checked Dec 19, 2026: 4 of 5 closed Workday postings showed this page; 3 of those 4 were `failed` in Step 2.
+
+**Measured: the Canada test (Dec 19, 2026).** How we tried 3a on real postings; repeat it the same way.
+
+1. **Pick the postings** with a read-only query (no command for this yet; it was a short Python snippet): `date_posted` in the last 5 days, not sent, and `location` matching Canada: `canada`, a province code after a comma (`, ON`, `, BC`, `, QC`…), or a Canadian city name. 146 waiting, 13 in Canada.
+2. **Run it once, live:** `uv run jobfinder score-test --url <13 links> 2> run.log | tee results.txt`. `2>` keeps the log lines out of the results file. It fetches and scores one posting at a time, like `run()` will.
+3. **Keep the run:** the fetched texts land in `data/score-test/last-run/`, which the next live run empties, so they were copied to `data/score-test/canada-2026-12-19/` along with `results.txt`. To re-score the same texts later (e.g. after a prompt change): `score-test data/score-test/canada-2026-12-19/*.txt`. That uses the saved text, not the live page, so a score change comes from the prompt.
+
+Results: 12 scored, 1 fetch failed, $0.005 in total, about 4 minutes. The 7 non-engineering postings (AI/ML/Data category) all scored 5–25. Real fits: Amazon 80, Gauntlet 70, InstaLILY 70, Rocscience 55. Problems found:
+
+- Rocscience (general software, new grad, Toronto) at 55 is too low: preferences call general software a good fit (65–84).
+- Gauntlet's reason calls crypto "outside your stated preferences"; the preferences don't mention crypto.
+- MDA Space got `canada other`; by the place rule (Vancouver is its only Canadian place) it should be `vancouver`.
+- Two postings scored exactly 70, the placeholder threshold.
+- No posting had a flag, so the flags weren't tested.
+- Roblox (`careers.roblox.com/jobs/…?gh_jid=…`) failed in Step 2: 0 chars plain, `ERR_HTTP2_PROTOCOL_ERROR` in the browser. That's a Step 2 problem, not a scoring one.
+
+**Where the odd postings come from.** Postings that aren't on Simplify's README (Innodata, Synopsys "AI Director", RWS…) are real entries in `listings.json`. The README is a filtered view: Simplify's script (`.github/scripts/util.py`, `filterListings()`) shows a Simplify posting only if its title has a role word ("software eng", "backend", "sre", "data engineer"…) **and** a new-grad word ("new grad", "early career", "junior", "engineer 1"…). On Dec 19 that was about 50 of 251 open postings from the week. That rule also hides good ones (Rocscience – Software Developer), so we keep every posting in the kept categories and let the LLM score them.
+
+**Notes for 3b:**
+
+- The hand-picked list (`PLAN.md` 3.5): about 15 saved texts, 5 clear yes, 5 clear no (a senior role, a wrong-country role), 5 borderline. Save them in `data/score-test/` too.
+- Try `effort: low` against `medium` on the same list; compare scores and output tokens.
+- Prompt changes suggested by the Canada test: link the preferences' best/good/poor fit tiers to the score bands, and judge only by what the preferences say.
+- Add a couple of US postings that say "no sponsorship" or "US citizenship required", to test the flags.
 
 ## Step 4: Post to Discord
 
@@ -270,6 +363,7 @@ fetch(posting)
 - `closed` postings are marked done with `attempts = 3`, `last_error = closed`.
 - `get_posting_text.fetch()` today returns only `(text, fetch_method)`; the reason a fetch failed (e.g. "plain download: HTTP 405; browser: 171 chars") is only logged. It has to return the reason too, for the "couldn't fetch posting" message.
 - A CAPTCHA isn't detected as such: it shows up as too little text.
+- Most closed Workday postings never reach the LLM: their "page doesn't exist" page is too short, so Step 2 ends them as `failed`, and they'd go to "couldn't fetch posting", not nowhere (3a Details). Decide whether that's fine or whether `get_posting_text` should spot that page.
 
 ## Step 5: Run on its own
 
