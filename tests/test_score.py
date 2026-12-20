@@ -243,6 +243,8 @@ def test_blank_price_means_unknown_cost(tmp_path: Path, api_key: None) -> None:
         (lambda t: _write_config(t, CONFIG, preferences="  "), "is empty"),
         (lambda t: _write_config(t, CONFIG.replace("effort: medium", "effort: huge")), "effort must be"),
         (lambda t: _write_config(t, CONFIG.replace("threshold: 70", "threshold: 170")), "threshold must be"),
+        # YAML reads `true` as a bool, and Python counts True as the int 1.
+        (lambda t: _write_config(t, CONFIG.replace("threshold: 70", "threshold: true")), "threshold must be"),
     ],
 )
 def test_load_says_what_to_fix(tmp_path: Path, api_key: None, change, message: str) -> None:

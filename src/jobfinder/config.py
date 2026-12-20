@@ -108,7 +108,8 @@ def load(config_path: Path = CONFIG_PATH, env_path: Path = ENV_PATH) -> Settings
     if effort not in EFFORTS:
         raise ConfigError(f"effort must be one of {', '.join(EFFORTS)}, not {effort!r}.")
     threshold = config["threshold"]
-    if not isinstance(threshold, int) or not 0 <= threshold <= 100:
+    # bool is checked first because Python counts True and False as whole numbers.
+    if isinstance(threshold, bool) or not isinstance(threshold, int) or not 0 <= threshold <= 100:
         raise ConfigError(f"threshold must be a whole number from 0 to 100, not {threshold!r}.")
 
     # load_dotenv puts .env's values into the environment, without replacing any

@@ -4,8 +4,8 @@ fetch-test, score-test.
 These aren't part of the pipeline: run() never calls them. They run a stage against
 live sites and print what came back, so you can see how it behaves before wiring it in.
 They never write to the DB or post to Discord. (score-test does call the real LLM,
-which costs a little: that's the point of a hand check.) __main__.py parses the arguments and calls them here, which
-keeps __main__.py down to the real commands.
+which costs a little: that's the point of a hand check.) __main__.py parses the
+arguments and calls them here, which keeps __main__.py down to the real commands.
 """
 
 import logging
@@ -292,6 +292,10 @@ def _print_output(item: _TestItem, settings: config.Settings) -> None:
 
 
 def _print_summary(items: list[_TestItem], total: score.Usage, settings: config.Settings) -> None:
+    # Column widths fit the longest usual value in each: "not_a_job_page" (14),
+    # "experienced" (11), "canada other" (12), "clearance/citizenship" (21, with 1 to spare).
+    # A not-scored row spans those four columns and the spaces between them:
+    # 14 + 1 + 11 + 1 + 12 + 1 + 22 = 62. The 40-character ━ line is only decoration.
     print(f"\n━━━ Summary {'━' * 40}")
     print(f"{'#':>3}  {'score':>5}  {'page':<14} {'level':<11} {'place':<12} {'flags':<22}  company – title")
     for i, item in enumerate(items, 1):
@@ -323,11 +327,12 @@ def score_test(files: list[Path], from_db: int | None, urls: list[str] | None = 
     With --from-db and --url, each description is fetched live first, like the
     pipeline will. Company, title and location come from the DB; a link that isn't
     there is still scored, with them shown as "unknown (not in the DB)".
-    Prints: how many postings it will test; then for each, an INPUT block (company,
-    title, location, date, link, description length and its first 200 chars) and an
-    OUTPUT block (score and whether it's a match, page kind, level, place, flags,
-    reason, cost and tokens); then a summary table and the total cost. Starts with a
-    numbered list of all the postings and their links.
+    Prints: how many postings it will test, and a numbered list of them with their
+    links; then for each, an INPUT block (company, title, location, date, link,
+    description length and its first 200 chars) and an OUTPUT block (score and
+    whether it's a match, page kind, level, place, flags, reason, cost and tokens);
+    then a summary table and the total cost. A broken setup (bad API key) or a
+    browser that can't start stops it early, still printing the summary so far.
     Saves: with --from-db and --url, each fetched description to data/score-test/last-run/
     (emptied first), in fetch-test's format, so it can be read or scored again.
     Nothing to the DB, and it posts nothing. It does call the real API, so it costs
@@ -407,6 +412,9 @@ def score_test(files: list[Path], from_db: int | None, urls: list[str] | None = 
             _print_output(item, settings)
     except score.SetupBroken as e:
         print(f"\nSetup problem, stopping: {e}")
+    except get_posting_text.BrowserUnavailable as e:
+        # Every later posting that needs the browser would fail too, so stop, like run() will.
+        print(f"\nThe browser can't start or has crashed, stopping: {e}")
     finally:
         get_posting_text.close()
 

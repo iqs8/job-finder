@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Literal
 
 import anthropic
+from anthropic.types import Message
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from jobfinder.config import Prices, Settings
@@ -201,7 +202,7 @@ def make_client(settings: Settings) -> anthropic.Anthropic:
 # ---------- Calling the API ----------
 
 
-def _call(client: anthropic.Anthropic, settings: Settings, system: list[dict], message: str):
+def _call(client: anthropic.Anthropic, settings: Settings, system: list[dict], message: str) -> Message:
     """One API call. Turns the library's errors into our three kinds.
 
     The library already retries 429s, 5xx and connection errors twice (with waits)
@@ -233,7 +234,7 @@ def _call(client: anthropic.Anthropic, settings: Settings, system: list[dict], m
         raise BadAnswer(f"API {e.status_code}: {e.message}") from e
 
 
-def _usage(response) -> Usage:
+def _usage(response: Message) -> Usage:
     u = response.usage
     return Usage(
         input=u.input_tokens,
@@ -243,7 +244,7 @@ def _usage(response) -> Usage:
     )
 
 
-def _read_answer(response) -> Answer:
+def _read_answer(response: Message) -> Answer:
     """The Answer in one response. Raises ValueError saying why it's bad."""
     if response.stop_reason == "refusal":
         raise ValueError("the model refused")

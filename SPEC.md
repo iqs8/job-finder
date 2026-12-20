@@ -287,7 +287,7 @@ score_test(files, from_db, urls)
  │   ├─ score.score()
  │   └─ print OUTPUT
  │   SiteUnavailable / failed fetch / BadAnswer / ApiUnavailable: shown as "Not scored", go on
- │   SetupBroken: print and stop
+ │   SetupBroken / BrowserUnavailable: print and stop
  └─ get_posting_text.close(), _print_summary()
 ```
 
