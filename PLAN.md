@@ -69,8 +69,8 @@ jobfinder/
 - **`simplify.py`** (Step 1): the scraper for Simplify. It downloads the newest part of Simplify's job list from GitHub and turns each job into a `Posting`. Each later source gets its own scraper file.
 - **`db.py`** (Steps 1, 2, 4, 5): everything that reads or writes the database. It creates the database the first time, saves postings we haven't seen before, picks which postings still need to be handled, marks a posting as sent to Discord, and counts failures.
 - **`get_posting_text.py`** (Steps 2, 4): opens a posting's link and pulls out the job description. It first tries a plain download. If that gives too little text (common on pages built with JavaScript), it opens the page in a real browser in the background.
-- **`config.py`** (Step 3): loads your settings from `config.yaml` (name, resume, score threshold) and your secrets from `.env` (API key, webhook URLs), so other files can use them.
-- **`score.py`** (Step 3): sends one posting plus your resume and preferences to the LLM. It gets back a score from 0 to 100, a one-line reason, and flags like "needs US citizenship".
+- **`config.py`** (Step 3): loads your settings from `config.yaml` (where your resume and preferences are, the model, the score threshold) and your secrets from `.env` (API key, webhook URLs), so other files can use them. It loads and checks them once, at the start of a run, so a missing file or key stops the run straight away with a clear message.
+- **`score.py`** (Step 3): sends one posting plus your resume and preferences to the LLM. It gets back a score from 0 to 100, a short reason (2–3 sentences at most), and flags like "needs US citizenship".
 - **`prompt.md`** (Step 3): the instructions we give the LLM, as plain text. `score.py` reads this file. It's kept separate so the wording is easy to edit while tuning.
 - **`discord.py`** (Step 4): posts each scored job to your Discord forum with tags (`match`, `no sponsorship`…), and pings you only for matches.
 
@@ -288,7 +288,18 @@ Scoring happens inside the per-posting loop (see "How a run works"). As soon as 
 
 ### 3.1 Ask the LLM
 
-Send the LLM (Claude, through the Anthropic API) my resume, what I'm looking for (my preferences), and the posting: title, company, location and description. A very long description is cut to a set length first, longer than any real one we've seen, so one odd page can't cost a lot or go over the API's size limit. The only filter before this is Simplify's category (1.4): the LLM judges everything else, including fit, seniority, field and location. It answers in a fixed format (JSON) with:
+Send the LLM (Claude, through the Anthropic API) my resume, what I'm looking for (my preferences), and the posting: title, company, location and description. A very long description is cut to 10,000 characters first, so one odd page can't cost a lot or go over the API's size limit. Real descriptions are about 4,900 characters on average; the longest one we've saved (J&J's, about 10,300) loses only its last few lines, a disability-accommodation note and privacy links. Every cut is logged, so if cuts start losing lines that matter (like a citizenship line at the very bottom), we raise the limit. The only filter before this is Simplify's category (1.4): the LLM judges everything else, including fit, seniority, field and location.
+
+We start with Claude Haiku, the cheapest model; 3.5 checks whether it's good enough.
+
+It answers in a fixed format (JSON). We send the API the exact shape the answer must have (which fields, and which values each can take), and the API holds the model to it, so a field can't go missing and a place can't be made up. When the answer comes back, our code still checks every field (e.g. the score is a whole number from 0 to 100), because an answer cut off partway, or a refusal, can still be wrong. An answer that fails the check counts as a bad answer (3.3).
+
+**How the answer is described and checked: pydantic.** Pydantic is a Python library for describing data and checking it. We write the answer's shape once, as a small class listing each field and what it may hold (the score is a whole number from 0 to 100, the place is one from the list below, and so on). That one description does two jobs, both about the **answer** (the request we send is just text):
+
+- **Before:** pydantic turns it into a JSON schema (a standard way of writing down a JSON shape), which we send with the request. That's the "exact shape" the API holds the model to.
+- **After:** pydantic reads the answer's JSON text, checks every field against the description, and turns it into a Python object, so later code can write `answer.score`, like `posting.title` (1.4). If any field is wrong, it raises an error, and that's how our code knows the answer was bad.
+
+Writing the shape once means the schema we send and the check we run can't drift apart. The answer has:
 
 - a **score** from 0 to 100: how well I fit. The LLM never sees my threshold, so it doesn't decide what counts as a match: our code does that in Step 4;
 - the **experience level**: `intern`, `new_grad` or `experienced`;
@@ -296,7 +307,7 @@ Send the LLM (Claude, through the Anthropic API) my resume, what I'm looking for
   - **clearance or citizenship**: the job needs a US security clearance, US citizenship, or both. I can't apply to these, so they never ping me;
   - **no sponsorship**: the job says it won't sponsor a visa. This usually means the H-1B visa, and a TN (a US work visa for Canadians) often still works, so it doesn't block anything. It's tagged for me to review;
 - a **place**: one tag for where the job is (below);
-- a one-line **reason**;
+- a short **reason**: 2–3 sentences at most;
 - whether the text is really the job (3.2).
 
 **The place.** The LLM picks one from a fixed list. It goes by the posting's location, which we pass in the prompt, and the description. The location comes from Simplify and is almost always there, but it's written many different ways, and it's optional (a source may leave it out), so the description is the backup. It becomes a tag in Step 4, so I can filter the forum by city.
@@ -324,28 +335,34 @@ For example, a job in SF, NYC or remote in Canada gets `toronto`; a job in Vanco
 
 Postings we couldn't get a description for (Step 2) aren't scored: a score from the title alone isn't worth it.
 
-My settings live in `config.yaml` (name, resume, preferences, threshold, model, and the model's prices) and the API key in `.env`. The resume is a markdown file in `data/`.
+My settings live in `config.yaml` (where my resume and preferences are, the model, how hard it thinks, the threshold, and the model's prices) and the API key in `.env`. The resume and preferences are markdown files in `data/` (`resume.md` and `preferences.md`). `config.yaml` only points to them, so I can edit them without touching the settings file.
+
+**How the settings are loaded: a `Settings` bundle.** At the start of a run, the settings are read once and put into a `Settings`: a small bundle with one named field per setting (the resume text, the preferences text, the model, and so on). It's the same idea as a `Posting` (1.4): code writes `settings.model` instead of `config["model"]`. That matters for three reasons:
+
+- **Mistakes show up early.** A typo like `settings.modle` is flagged by the editor before anything runs. With `config["modle"]`, the typo would only be found when that line runs, possibly in the middle of a run.
+- **Everything is checked once, up front.** If anything is missing (the settings file, the resume, the preferences, the API key), the run stops straight away with a message saying what to fix, instead of failing partway through.
+- **Easy to test.** A test can make its own `Settings` (a made-up resume, no prices) and hand it to scoring, without needing a real `config.yaml`.
 
 ### 3.2 Is the text really the job?
 
-A page can download fine and still not be the posting. For example, Gruve's page read as its cookie banner. So the LLM also says what the text is:
+A page can download fine and still not be the posting: the text can be a cookie banner, a login or error page, a CAPTCHA, or the site's menus and marketing with no job in it. So the LLM also says what the text is:
 
 | Answer | Meaning | Where it goes (Step 4) |
 |---|---|---|
 | ok | a real job description | the main Discord forum |
 | closed | the page says the job is closed | nowhere: logged and skipped |
 | too little | only a line or two about the job | the "couldn't read posting" channel |
-| not a job page | a cookie, login, error or CAPTCHA page | the "couldn't read posting" channel |
+| not a job page | a cookie, login, error or CAPTCHA page, or menus and marketing | the "couldn't read posting" channel |
 
 Closed jobs are expected now and then (Simplify can add a posting days late), so they're skipped quietly. The other two mean the scraper or the site is off, and you'll want to look.
 
 ### 3.3 When scoring fails
 
-If the LLM's answer isn't valid JSON, we ask once more. If scoring still fails, it says which of three kinds of failure happened, because Step 5 handles each one differently:
+If the LLM's answer isn't valid JSON or fails our check (3.1), we ask once more. If scoring still fails, it says which of three kinds of failure happened, because Step 5 handles each one differently:
 
 | What happened | Example | What Step 5 does |
 |---|---|---|
-| The answer was bad | invalid JSON twice | counts a failed attempt for this posting |
+| The answer was bad | invalid JSON or a failed check, twice; the answer cut off; the model refused | counts a failed attempt for this posting |
 | The API is down for now | it's broken on its side (`5xx`), says "slow down" (`429`), or doesn't answer | tries again next run |
 | Our setup is broken | a bad API key | stops and sends an alert |
 
@@ -361,7 +378,7 @@ It uses the saved descriptions, not the live links. A live page can change or cl
 
 ### Built in two parts
 
-- **3a.** Scoring (3.1 to 3.4), and the settings files.
+- **3a.** Scoring (3.1 to 3.4), the settings files, and a dev command, `jobfinder score-test`, for the hand checks below. It scores a few saved texts, or the oldest N waiting postings (at most 20, so never the whole database), and prints each answer with its token count and cost. It saves nothing and posts nothing.
 - **3b.** A dev command that scores the hand-picked list and prints a table of the results (3.5).
 
 **Done when:**
@@ -370,7 +387,7 @@ Two kinds of check below. A **test** runs with `uv run pytest`, never uses the i
 
 - [ ] 3a (test): Invalid JSON is retried once, then logged and skipped.
 - [ ] 3a (test): Each of the three kinds of failure in 3.3 is reported as its own kind.
-- [ ] 3a (hand check): A cookie page (Gruve's saved text) comes back `not_a_job_page`, a closed Workday page `closed`, and a normal posting `ok`.
+- [ ] 3a (hand check): A page that isn't the job (Gruve's outer page, saved from before Step 2 learned to read its embedded window: menus and marketing, no job) comes back `not_a_job_page`, a closed Workday page `closed`, and a normal posting `ok`.
 - [ ] 3a (hand check): Scoring prints the token count and the cost, or "cost: unknown" when the prices aren't set.
 - [ ] 3a: The API key loads from `.env`, and `.env` isn't in git.
 - [ ] 3b: You're happy with the model choice and the threshold, and both are written into `config.yaml`.

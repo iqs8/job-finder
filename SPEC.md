@@ -241,11 +241,22 @@ fetch(posting)
 **Notes for when we get there:**
 
 - Put the resume and preferences in the cached part of the prompt (the part the API can reuse between calls, which makes them cheaper).
-- Cut the description at about 15,000 characters. The longest real one we've saved is about 10,500 (J&J's Workday page), so this only guards against an odd page.
+- `MAX_DESCRIPTION_CHARS = 10_000` in `score.py`, with a log warning on every cut. Measured Dec 18, 2026 on the 25 saved texts in `data/fetch-test/`: median about 4,900 chars, longest about 10,300 (J&J's Workday page). 10,000 cuts only J&J's last ~300 chars (accommodation note, privacy links).
 - Only `score` and `experience_level` are saved, once the posting is sent.
-- If `config.yaml` is missing, stop with a clear message: copy `config.example.yaml` to `config.yaml` and fill it in. `.env.example` lists the same secret names as `.env`, with no values.
-- The three kinds of failure (`PLAN.md` 3.3) follow the same pattern as `SiteUnavailable` and `BrowserUnavailable` in `get_posting_text.py`.
-- The `anthropic` library has to be added to `pyproject.toml`.
+- **Settings: a `Settings` dataclass** in `config.py`, returned by `load()`. Fields: resume text, preferences text, model, effort, threshold, prices. Why a dataclass and not a dict: other files write `settings.model`, so a typo is flagged by the editor instead of failing mid-run as `config["modle"]` would; `load()` reads and checks everything once at the start; tests can build a fake `Settings` and pass it to `score()` without a real `config.yaml`.
+- `config.yaml` has no `name`: the resume already has it, and Step 4 pings by Discord user ID. `resume` and `preferences` are paths (`data/resume.md`, `data/preferences.md`); `load()` reads the files. `model: claude-haiku-5-5`, `effort: medium` (Haiku 5.5's default; 3b can try `low`). `prices`: four fields in dollars per million tokens (`input`, `output`, `cache_write`, `cache_read`), blank in the example. Four, not two plus fixed multipliers, because the cache ratios differ by model. Any blank → "cost: unknown".
+- If `config.yaml`, the resume, the preferences or `ANTHROPIC_API_KEY` is missing, `load()` stops with a clear message (e.g. copy `config.example.yaml` to `config.yaml` and fill it in). `.env.example` lists the same secret names as `.env`, with no values.
+- **The answer: a pydantic model, `Answer`,** in `score.py` (pydantic is a library that turns data into a Python object with typed fields and checks every field on the way in). It's only for the **response**; the request is built as plain text. It does two jobs:
+  1. Its JSON schema is sent with the request as `output_config.format` (structured outputs), so the API holds the model to that shape: every field present, `place` and `experience_level` from their lists.
+  2. `Answer.model_validate_json()` reads the answer text into an `Answer` and checks it (e.g. `score` 0–100). Needed even with the schema: an answer cut off at `max_tokens`, or a refusal, isn't valid JSON, and a schema may not enforce every rule. A failed check is a bad answer: ask once more, then `BadAnswer`.
+
+  Field order: `page_kind`, `experience_level`, the two flags, `place`, `reason`, then `score` last, so the model works through the posting before giving a number.
+- Use `client.messages.create()` with `output_config`, not the library's `messages.parse()` helper: we need to own the "bad answer → ask once more" path (`PLAN.md` 3.3), and tests fake a plain text response.
+- The three kinds of failure (`PLAN.md` 3.3) follow the same pattern as `SiteUnavailable` and `BrowserUnavailable` in `get_posting_text.py`: `BadAnswer` (bad JSON or failed check twice, cut off at `max_tokens`, `stop_reason == "refusal"`, a `400`), `ApiUnavailable` (`5xx`, `429`, timeout, connection error), `SetupBroken` (`401`/`403` bad key, `404` unknown model).
+- Prompt layout: system = `prompt.md`, then the resume, then the preferences, marked for caching (Haiku 5.5 caches from 512 tokens). User message = title, company, location, then the description.
+- Dev command `jobfinder score-test FILE...` or `--from-db N` (N required, at most 20). Files use `fetch-test`'s format (first line the link, then the text); company, title and location come from the DB if the link is there, else "unknown". `--from-db` fetches each description live with `get_posting_text.fetch()`. Prints every answer field, tokens (input, cache write, cache read, output) and cost, then totals. Nothing saved.
+- Hand-check texts live in `data/score-test/`, not `data/fetch-test/`: `fetch-test` deletes that folder's files every run. Gruve's non-job text is rebuilt with `extract()` on the saved pre-2c outer page (`06-gruve.ai.html`, 897 chars of menus); the closed page is an old Workday link from the DB that has since closed.
+- Libraries to add to `pyproject.toml`: `anthropic` (brings `pydantic`), `pyyaml`, `python-dotenv`.
 
 ## Step 4: Post to Discord
 
