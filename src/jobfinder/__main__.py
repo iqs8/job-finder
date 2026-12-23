@@ -7,7 +7,8 @@ another file:
 
 - `collect` is written here because it's part of the pipeline (it downloads new
   postings and saves them to the DB). `run`, the whole pipeline, will be too (Step 5).
-- The dev commands (`simplify-test`, `fetch-test`, `score-test`) call functions in dev_commands.py.
+- The dev commands (`simplify-test`, `fetch-test`, `score-test`, `score-check`) call
+  functions in dev_commands.py.
   They're like bigger test functions: you run them by hand to try a stage on live
   sites and look at the output. They're not part of the pipeline, so they're kept
   separate, and they never change the DB. (They're not in tests/ either: those are
@@ -126,6 +127,14 @@ def main() -> None:
         help="score these links (paste them as they are), fetching each description live",
     )
 
+    sk = commands.add_parser(
+        "score-check", help="score the saved postings in data/score-check/ and compare with my guesses (writes nothing)"
+    )
+    sk.add_argument(
+        "--runs", type=int, default=dev_commands.SCORE_CHECK_RUNS, metavar="N",
+        help=f"how many times to score each posting (default {dev_commands.SCORE_CHECK_RUNS})",
+    )
+
     # Read what was typed, then call the function for that command.
     args = parser.parse_args()
     if args.command == "simplify-test":
@@ -136,6 +145,8 @@ def main() -> None:
         dev_commands.fetch_test(args.urls_file, args.from_db, not args.no_browser)
     elif args.command == "score-test":
         dev_commands.score_test(args.files, args.from_db, args.url)
+    elif args.command == "score-check":
+        dev_commands.score_check(args.runs)
     else:
         parser.print_help()
 

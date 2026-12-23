@@ -106,6 +106,7 @@ Optionally, manage them with ArgoCD or Kustomize.
 ## Extras
 
 - **Separate intern profile.** A second user-style profile with a strict company allowlist, term filter and high threshold, posting to its own channel. Falcon covers most of this already.
+- **Internships for summer 2027.** The only season I can still apply for, and postings open around January 2027. Needs my own conditions in the preferences (they don't mention internships yet), and probably its own source: Simplify's new-grad list has few internships. Could be a first, simpler version of the intern profile above.
 - **Friends.** Add an entry to `users:` in `config.yaml`. Jobs are collected once and scored once per user. Each friend gives you their webhook URL.
 - **LinkedIn email alerts.** Read LinkedIn's saved-search alert emails (Gmail API or IMAP) into the same pipeline. Don't scrape LinkedIn itself.
 - **Discovery searches.** Use a search API with queries like `"new grad" SRE site:myworkdayjobs.com Canada` to find companies to add to `companies.yaml`. Search APIs change pricing and availability often, so check what's current.

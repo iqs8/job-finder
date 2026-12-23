@@ -1,16 +1,17 @@
-"""Tests for score.py and config.py. No network: a fake client stands in for the API
+"""Tests for score.py, config.py and the score-check command. No network: a fake client stands in for the API
 and hands back answers we write here, or raises the library's real error classes."""
 
 import logging
 from pathlib import Path
 from types import SimpleNamespace
+from typing import get_args
 
 import anthropic
 import httpx2
 import pytest
 
-from jobfinder import config, score
-from jobfinder.config import ConfigError, Prices, Settings
+from jobfinder import config, dev_commands, score
+from jobfinder.config import ConfigError, Prices, Settings, Thresholds
 from jobfinder.models import Posting
 from jobfinder.score import ApiUnavailable, BadAnswer, SetupBroken
 
@@ -19,7 +20,7 @@ SETTINGS = Settings(
     preferences="SRE or backend, new grad, Canada.",
     model="claude-haiku-5-5",
     effort="medium",
-    threshold=70,
+    thresholds=Thresholds(canada=77, other=88),
     prices=None,
     api_key="test-key",
 )
@@ -84,7 +85,7 @@ def test_request_has_cached_system_and_the_schema() -> None:
     assert call["output_config"]["effort"] == "medium"
     message = call["messages"][0]["content"]
     assert message.startswith("Title: SRE I\nCompany: Acme\nLocation: Toronto, ON")
-    assert "70" not in message and "threshold" not in system["text"]  # the LLM never sees the threshold
+    assert "threshold" not in message + system["text"]  # the LLM never sees the thresholds
 
 
 # ---------- Bad answers: ask once more, then BadAnswer ----------
@@ -172,6 +173,73 @@ def test_short_description_is_not_cut(caplog: pytest.LogCaptureFixture) -> None:
     assert not any("description cut" in r.message for r in caplog.records)
 
 
+# ---------- Is it a match? ----------
+
+
+def _answer(**changes: object) -> score.Answer:
+    return score.Answer.model_validate_json(GOOD).model_copy(update=changes)
+
+
+@pytest.mark.parametrize(
+    ("place", "points", "match"),
+    [
+        ("toronto", 80, True), ("canada other", 80, True), ("toronto", 79, False),
+        ("us", 83, True), ("us", 82, False), ("uk", 83, True), ("uk", 82, False),
+        (None, 83, True), (None, 82, False),  # an unknown place counts as outside Canada
+    ],
+)
+def test_match_threshold_depends_on_place(place: str | None, points: int, match: bool) -> None:
+    assert score.is_match(_answer(place=place, score=points), Thresholds(canada=80, other=83)) is match
+
+
+def test_every_place_but_us_and_uk_is_canadian() -> None:
+    """So a place added later can't silently get the wrong threshold."""
+    assert set(get_args(score.Place)) - score.CANADIAN_PLACES == {"us", "uk"}
+
+
+def test_only_a_real_description_can_match() -> None:
+    assert not score.is_match(_answer(page_kind="closed", score=100), Thresholds(canada=80, other=83))
+
+
+# ---------- score-check ----------
+
+
+def test_score_check_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    """Scores land next to the right guess, clearance never pings, and runs that
+    disagree show up as "1 of 2"."""
+    names = ("Alpha", "Bravo", "Charlie", "Delta")
+    (tmp_path / "expected.yaml").write_text("".join(
+        f"- {{file: {n}.txt, company: {n}, title: Dev, location: Toronto, guess: guess-{n}}}\n" for n in names))
+    for n in names:
+        (tmp_path / f"{n}.txt").write_text(f"https://x.com/{n}\n\nJob text for {n}.")
+    replies = {"Alpha": [_answer(score=90)] * 2, "Bravo": [_answer(score=95, clearance_or_citizenship=True)] * 2,
+               "Charlie": [_answer(score=76), _answer(score=78)]}
+
+    def fake_score(posting: Posting, text: str, settings: Settings, client: object) -> score.Result:
+        assert text == f"Job text for {posting.company}."
+        if posting.company == "Delta":
+            raise BadAnswer("bad twice")
+        return score.Result(replies[posting.company].pop(), score.Usage(input=1), 1)
+
+    monkeypatch.setattr(dev_commands, "SCORE_CHECK_DIR", tmp_path)
+    monkeypatch.setattr(config, "load", lambda: SETTINGS)
+    monkeypatch.setattr(score, "score", fake_score)
+    dev_commands.score_check(runs=2)
+    out = capsys.readouterr().out
+    rows = {n: next(line for line in out.splitlines() if line.startswith(f"guess-{n}")) for n in names}
+    assert "90, 90" in rows["Alpha"] and " yes " in rows["Alpha"]
+    assert "95, 95" in rows["Bravo"] and " no " in rows["Bravo"]
+    assert "1 of 2" in rows["Charlie"]
+    assert "none" in rows["Delta"] and out.count("Not scored: Delta") == 2
+
+
+def test_score_check_without_the_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    monkeypatch.setattr(dev_commands, "SCORE_CHECK_DIR", tmp_path / "nope")
+    monkeypatch.setattr(config, "load", lambda: SETTINGS)
+    dev_commands.score_check(runs=1)
+    assert "expected.yaml" in capsys.readouterr().out
+
+
 # ---------- Cost ----------
 
 
@@ -200,7 +268,9 @@ resume: DIR/resume.md
 preferences: DIR/preferences.md
 model: claude-haiku-5-5
 effort: medium
-threshold: 70
+thresholds:
+  canada: 80
+  other: 83
 prices:
   input: 0.10
   output: 0.50
@@ -217,7 +287,7 @@ def api_key(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_load_reads_everything(tmp_path: Path, api_key: None) -> None:
     s = config.load(_write_config(tmp_path, CONFIG), tmp_path / "no.env")
     assert s.resume == "My resume" and s.preferences == "My preferences"
-    assert s.model == "claude-haiku-5-5" and s.threshold == 70
+    assert s.model == "claude-haiku-5-5" and s.thresholds == Thresholds(canada=80, other=83)
     assert s.prices == Prices(input=0.10, output=0.50, cache_write=0.125, cache_read=0.01)
     assert "test-key" not in repr(s)  # the key never shows up in a printed Settings
 
@@ -242,9 +312,13 @@ def test_blank_price_means_unknown_cost(tmp_path: Path, api_key: None) -> None:
         (lambda t: _write_config(t, CONFIG.replace("DIR/resume.md", "DIR/nope.md")), "doesn't exist"),
         (lambda t: _write_config(t, CONFIG, preferences="  "), "is empty"),
         (lambda t: _write_config(t, CONFIG.replace("effort: medium", "effort: huge")), "effort must be"),
-        (lambda t: _write_config(t, CONFIG.replace("threshold: 70", "threshold: 170")), "threshold must be"),
+        (lambda t: _write_config(t, CONFIG.replace("canada: 80", "canada: 180")), "canada must be"),
+        (lambda t: _write_config(t, CONFIG.replace("  other: 83\n", "")), "other must be"),
+        # The old single setting, from before Step 3b.
+        (lambda t: _write_config(t, CONFIG.replace("thresholds:\n  canada: 80\n  other: 83", "threshold: 70")), "missing: thresholds"),
+        (lambda t: _write_config(t, CONFIG.replace("thresholds:\n  canada: 80\n  other: 83", "thresholds: 70")), "canada and other"),
         # YAML reads `true` as a bool, and Python counts True as the int 1.
-        (lambda t: _write_config(t, CONFIG.replace("threshold: 70", "threshold: true")), "threshold must be"),
+        (lambda t: _write_config(t, CONFIG.replace("other: 83", "other: true")), "other must be"),
     ],
 )
 def test_load_says_what_to_fix(tmp_path: Path, api_key: None, change, message: str) -> None:

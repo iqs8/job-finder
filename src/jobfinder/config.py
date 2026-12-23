@@ -3,8 +3,8 @@
 Where things live:
 
 - config.yaml (gitignored; config.example.yaml is the committed template): where my
-  resume and preferences are, the model, how hard it thinks (effort), the match
-  threshold and the model's prices.
+  resume and preferences are, the model, how hard it thinks (effort), the two
+  match thresholds and the model's prices.
 - data/resume.md and data/preferences.md: plain markdown I edit directly. config.yaml
   only holds their paths, so editing them never touches the settings file.
 - .env (gitignored): the API key. Secrets never go in config.yaml.
@@ -53,12 +53,21 @@ class Prices:
 
 
 @dataclass(frozen=True)
+class Thresholds:
+    """The score (0-100) a job needs to be a match, by where it is. Two, because a job
+    outside Canada has to be better to be worth applying to."""
+
+    canada: int  # any Canadian place, remote in Canada included
+    other: int  # the US, the UK, or a place that couldn't be worked out
+
+
+@dataclass(frozen=True)
 class Settings:
     resume: str  # the resume's text, not its path
     preferences: str  # the preferences' text, not its path
     model: str  # e.g. claude-haiku-5-5
     effort: str  # one of EFFORTS
-    threshold: int  # 0-100; a score at or above it is a match (used in Step 4)
+    thresholds: Thresholds  # a score at or above the one for its place is a match
     prices: Prices | None  # None if any price is blank: cost is then "unknown"
     api_key: str = field(repr=False)  # repr=False: printing Settings never shows the key
 
@@ -87,6 +96,18 @@ def _prices(raw: object) -> Prices | None:
         raise ConfigError(f"prices: each one must be a number (dollars per million tokens): {e}") from e
 
 
+def _thresholds(raw: object) -> Thresholds:
+    """The two thresholds from config.yaml, each checked to be a whole number, 0-100."""
+    if not isinstance(raw, dict):
+        raise ConfigError("thresholds must have two settings under it, canada and other. See config.example.yaml.")
+    for name in ("canada", "other"):
+        value = raw.get(name)
+        # bool is checked first because Python counts True and False as whole numbers.
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100:
+            raise ConfigError(f"thresholds: {name} must be a whole number from 0 to 100, not {value!r}.")
+    return Thresholds(canada=raw["canada"], other=raw["other"])
+
+
 def load(config_path: Path = CONFIG_PATH, env_path: Path = ENV_PATH) -> Settings:
     """Read config.yaml, the resume, the preferences and .env, check them, and return
     a Settings. Raises ConfigError saying what to fix if anything is missing."""
@@ -98,7 +119,7 @@ def load(config_path: Path = CONFIG_PATH, env_path: Path = ENV_PATH) -> Settings
     if not isinstance(config, dict):
         raise ConfigError(f"{config_path} should be a list of `key: value` settings.")
 
-    missing = [k for k in ("resume", "preferences", "model", "effort", "threshold") if config.get(k) in (None, "")]
+    missing = [k for k in ("resume", "preferences", "model", "effort", "thresholds") if config.get(k) in (None, "")]
     if missing:
         raise ConfigError(
             f"{config_path} is missing: {', '.join(missing)}. See config.example.yaml for what each one is."
@@ -107,10 +128,6 @@ def load(config_path: Path = CONFIG_PATH, env_path: Path = ENV_PATH) -> Settings
     effort = str(config["effort"])
     if effort not in EFFORTS:
         raise ConfigError(f"effort must be one of {', '.join(EFFORTS)}, not {effort!r}.")
-    threshold = config["threshold"]
-    # bool is checked first because Python counts True and False as whole numbers.
-    if isinstance(threshold, bool) or not isinstance(threshold, int) or not 0 <= threshold <= 100:
-        raise ConfigError(f"threshold must be a whole number from 0 to 100, not {threshold!r}.")
 
     # load_dotenv puts .env's values into the environment, without replacing any
     # already set there. A missing .env is fine if the key is set some other way.
@@ -126,7 +143,7 @@ def load(config_path: Path = CONFIG_PATH, env_path: Path = ENV_PATH) -> Settings
         preferences=_read_text(config, "preferences"),
         model=str(config["model"]),
         effort=effort,
-        threshold=threshold,
+        thresholds=_thresholds(config["thresholds"]),
         prices=_prices(config.get("prices")),
         api_key=api_key,
     )

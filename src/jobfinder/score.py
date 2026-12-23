@@ -25,6 +25,9 @@ Design choices:
   (same pattern as SiteUnavailable / BrowserUnavailable in get_posting_text.py):
   BadAnswer (this posting's answer was bad: count a failed attempt), ApiUnavailable
   (the API is down for now: try next run), SetupBroken (bad key or model: stop).
+- Whether a score is a match is decided here too (is_match), by our code. There are
+  two thresholds, one for Canada and one for everywhere else, so the score itself only
+  says how good the job is, and the LLM is told not to change it for the country.
 - The description and the answer are never stored: the caller passes them on.
 """
 
@@ -37,7 +40,7 @@ import anthropic
 from anthropic.types import Message
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from jobfinder.config import Prices, Settings
+from jobfinder.config import Prices, Settings, Thresholds
 from jobfinder.models import Posting
 
 log = logging.getLogger(__name__)
@@ -69,7 +72,12 @@ MAX_TRIES = 2
 
 PageKind = Literal["ok", "closed", "too_little", "not_a_job_page"]
 ExperienceLevel = Literal["intern", "new_grad", "experienced"]
-Place = Literal["toronto", "ottawa", "waterloo", "montreal", "vancouver", "calgary", "canada other", "us"]
+Place = Literal["toronto", "ottawa", "waterloo", "montreal", "vancouver", "calgary", "canada other", "us", "uk"]
+
+# Places that use the canada threshold. Everything else (us, uk, or no place) uses other.
+CANADIAN_PLACES: frozenset[Place] = frozenset(
+    {"toronto", "ottawa", "waterloo", "montreal", "vancouver", "calgary", "canada other"}
+)
 
 
 # The LLM's answer for one posting. The field order is the order the model writes
@@ -121,6 +129,19 @@ class Result:
     answer: Answer
     usage: Usage  # all calls for this posting, the retry included
     tries: int  # 1, or 2 if the first answer was bad
+
+
+def threshold_for(place: Place | None, thresholds: Thresholds) -> int:
+    """The score a job in this place needs to be a match. An unknown place uses the
+    threshold for outside Canada."""
+    return thresholds.canada if place in CANADIAN_PLACES else thresholds.other
+
+
+def is_match(answer: Answer, thresholds: Thresholds) -> bool:
+    """Whether a posting is a match: a real job description that scores high enough for
+    its place. Our code decides this, not the LLM, which never sees the thresholds.
+    (A match that needs clearance or citizenship still doesn't ping: PLAN.md 4.1.)"""
+    return answer.page_kind == "ok" and answer.score >= threshold_for(answer.place, thresholds)
 
 
 def cost(usage: Usage, prices: Prices | None) -> float | None:

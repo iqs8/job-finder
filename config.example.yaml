@@ -14,9 +14,13 @@ model: claude-haiku-5-5
 # more output tokens. medium is Haiku 5.5's default; 3b can try low.
 effort: medium
 
-# A score at or above this is a match: it gets the match tag and pings you (Step 4).
-# 70 is a placeholder until 3b checks real scores and sets it.
-threshold: 70
+# A score at or above these is a match: it gets the match tag and pings you (Step 4).
+# Two, so the score only says how good the job is, and a job outside Canada has to be
+# better to ping. Chosen in Step 3b from 16 postings scored 3 times each: 80 is the
+# bottom of the "strong fit" band; 83 leaves room under the 84-85 that good US jobs got.
+thresholds:
+  canada: 80   # any Canadian place, remote in Canada included
+  other: 83    # the US, the UK, or a place that couldn't be worked out
 
 # The model's prices, in dollars per million tokens, from Anthropic's pricing page.
 # Leave any blank and scoring prints "cost: unknown".

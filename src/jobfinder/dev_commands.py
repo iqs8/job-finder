@@ -1,10 +1,10 @@
 """Commands for trying stages out by hand during development: simplify-test,
-fetch-test, score-test.
+fetch-test, score-test, score-check.
 
 These aren't part of the pipeline: run() never calls them. They run a stage against
 live sites and print what came back, so you can see how it behaves before wiring it in.
-They never write to the DB or post to Discord. (score-test does call the real LLM,
-which costs a little: that's the point of a hand check.) __main__.py parses the
+They never write to the DB or post to Discord. (score-test and score-check do call the real
+LLM, which costs a little: that's the point of a hand check.) __main__.py parses the
 arguments and calls them here, which keeps __main__.py down to the real commands.
 """
 
@@ -12,10 +12,13 @@ import logging
 import textwrap
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
+
+import yaml
 
 from jobfinder import config, db, get_posting_text, score, simplify
 from jobfinder.config import Prices
@@ -276,10 +279,9 @@ def _print_output(item: _TestItem, settings: config.Settings) -> None:
     a = item.result.answer
     if a.page_kind != "ok":
         match = "(not a job description, so never a match)"
-    elif a.score >= settings.threshold:
-        match = f"match (threshold {settings.threshold})"
     else:
-        match = f"not a match (threshold {settings.threshold})"
+        verdict = "match" if score.is_match(a, settings.thresholds) else "not a match"
+        match = f"{verdict} (threshold {score.threshold_for(a.place, settings.thresholds)})"
     _line("Score", f"{a.score} / 100   {match}")
     _line("Page", a.page_kind)
     _line("Level", a.experience_level)
@@ -419,3 +421,128 @@ def score_test(files: list[Path], from_db: int | None, urls: list[str] | None = 
         get_posting_text.close()
 
     _print_summary(items, total, settings)
+
+
+# The postings score-check scores: one text file each (score-test's format), and
+# expected.yaml, which lists them with my own guess for each. Not in git (data/).
+SCORE_CHECK_DIR = Path("data/score-check")
+
+# How many times score-check scores each posting unless told otherwise. The LLM's score
+# moves a little between runs; 3 shows how much without costing much.
+SCORE_CHECK_RUNS = 3
+
+# How many postings score-check scores at the same time. 48 answers one by one take
+# minutes; 8 at once take under a minute, and stay far below the API's rate limits.
+SCORE_CHECK_WORKERS = 8
+
+
+@dataclass
+class _CheckItem:
+    """One posting for score-check: the posting, its saved text, my guess, and the
+    LLM's answers, filled in as it goes."""
+
+    posting: Posting
+    text: str
+    guess: str
+    answers: list[score.Answer]
+
+
+def _read_check_items(folder: Path) -> list[_CheckItem]:
+    """The postings listed in the folder's expected.yaml, with their saved texts."""
+    items = []
+    for entry in yaml.safe_load((folder / "expected.yaml").read_text()):
+        link, _, text = (folder / entry["file"]).read_text().partition("\n")
+        posting = Posting(source="score-check", company=entry["company"], title=entry["title"],
+                          normalized_url=link.strip(), location=entry.get("location"))
+        items.append(_CheckItem(posting, text.strip(), str(entry["guess"]), []))
+    return items
+
+
+def _would_ping(answers: list[score.Answer], thresholds: config.Thresholds) -> str:
+    """yes, no, or "2 of 3" if the runs disagree. A match pings unless it needs
+    clearance or citizenship (PLAN.md 4.1)."""
+    pings = sum(score.is_match(a, thresholds) and not a.clearance_or_citizenship for a in answers)
+    return "no" if pings == 0 else "yes" if pings == len(answers) else f"{pings} of {len(answers)}"
+
+
+def score_check(runs: int) -> None:
+    """Scores my saved postings with the real LLM and prints the scores next to my own
+    guesses, to check that a change to the prompt or preferences made things better.
+
+    Command: `jobfinder score-check` (Step 3b), or `--runs N` to score each one N times
+    (default 3). The postings and guesses are in data/score-check/. It uses saved texts,
+    not live pages, so when a score changes, my edit (or the LLM's own small
+    variation, which the repeat runs show) caused it.
+    Prints: a table with each posting's guess, its scores, its place, its flags and
+    whether it would ping me; then the first run's reason for each; then the cost.
+    Saves nothing and posts nothing. It costs a few cents with Haiku.
+    """
+    if runs < 1:
+        print("--runs must be at least 1.")
+        return
+    try:
+        settings = config.load()
+        items = _read_check_items(SCORE_CHECK_DIR)
+    except config.ConfigError as e:
+        print(f"Settings problem: {e}")
+        return
+    except FileNotFoundError as e:
+        print(f"{e.filename} not found. score-check needs {SCORE_CHECK_DIR}/expected.yaml and the texts it lists.")
+        return
+
+    t = settings.thresholds
+    print(f"Scoring {len(items)} saved postings, {runs} time{'s' if runs != 1 else ''} each. "
+          f"Model {settings.model}, effort {settings.effort}. Pings at {t.canada} in Canada, {t.other} elsewhere.")
+
+    client = score.make_client(settings)
+    total = score.Usage()
+
+    def score_one(item: _CheckItem) -> score.Result | score.ScoringFailed:
+        try:
+            return score.score(item.posting, item.text, settings, client)
+        except score.SetupBroken:
+            raise  # every other call would fail too, so stop
+        except score.ScoringFailed as e:
+            return e
+
+    jobs = items * runs
+    try:
+        # The first one runs alone, so the prompt is in the API's cache before the rest
+        # start. Otherwise the first few would each pay to save it.
+        results = [score_one(job) for job in jobs[:1]]
+        with ThreadPoolExecutor(SCORE_CHECK_WORKERS) as pool:
+            results += pool.map(score_one, jobs[1:])
+    except score.SetupBroken as e:
+        print(f"\nSetup problem, stopping: {e}")
+        return
+
+    problems = []
+    for item, result in zip(jobs, results):
+        total.add(result.usage)
+        if isinstance(result, score.Result):
+            item.answers.append(result.answer)
+        else:
+            problems.append(f"{item.posting.company} – {item.posting.title}: {type(result).__name__}: {result}")
+
+    # Widths fit the longest usual value: "60s to low 70s" (14), three scores like
+    # "92, 92, 92" (10), "canada other" (12), "clearance/citizenship" (21).
+    print(f"\n{'my guess':<15} {'scores':<12} {'ping':<7} {'place':<13} {'flags':<22} company – title")
+    for item in items:
+        name = f"{item.posting.company} – {item.posting.title}"
+        a = item.answers
+        # If the runs disagree on a place or a flag, show every value they gave.
+        places = "/".join(dict.fromkeys(x.place or "none" for x in a)) or "-"
+        flags = " / ".join(dict.fromkeys(_flags(x) for x in a)) or "-"
+        scores = ", ".join(str(x.score) for x in a) or "none"
+        ping = _would_ping(a, t) if a else "-"
+        print(f"{item.guess:<15} {scores:<12} {ping:<7} {places:<13} {flags:<22} {name}")
+
+    print("\nReasons (first run):")
+    for item in items:
+        if item.answers:
+            text = f"{item.posting.company} – {item.posting.title} ({item.answers[0].score}): {item.answers[0].reason}"
+            print(textwrap.fill(text, LINE_WIDTH, initial_indent="- ", subsequent_indent="  "))
+    for problem in problems:
+        print(f"Not scored: {problem}")
+    print(f"\nTotal {_cost_text(total, settings.prices)}")
+    print("Nothing saved, nothing posted.")

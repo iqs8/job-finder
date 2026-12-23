@@ -249,7 +249,7 @@ Builds `PLAN.md` 3.1 to 3.4, plus the `jobfinder score-test` dev command for the
 | File | Function | Kind | What it does |
 |---|---|---|---|
 | `config.py` | `load()` | pipeline | reads `config.yaml`, the resume and preferences files it points to, and `.env`; checks them; returns a `Settings`. Raises `ConfigError` saying what to fix |
-| `config.py` | `Settings`, `Prices` | pipeline | the settings as named fields (resume and preferences as text, model, effort, threshold, prices, API key); the four prices. `Settings` hides the API key when printed |
+| `config.py` | `Settings`, `Prices` | pipeline | the settings as named fields (resume and preferences as text, model, effort, thresholds (3b), prices, API key); the four prices. `Settings` hides the API key when printed |
 | `config.py` | `ConfigError` | pipeline | something is missing or wrong in the settings |
 | `score.py` | `score(posting, text, settings, client)` | pipeline | **what `run()` will call.** Sends one posting, asks once more on a bad answer, returns a `Result`. Raises `BadAnswer`, `ApiUnavailable` or `SetupBroken` |
 | `score.py` | `Answer` | pipeline | the pydantic model of the answer: its schema is sent with the request, and it checks the answer that comes back |
@@ -258,9 +258,9 @@ Builds `PLAN.md` 3.1 to 3.4, plus the `jobfinder score-test` dev command for the
 | `score.py` | `system_prompt()`, `user_message()` | pipeline | the cached system part (`prompt.md` + resume + preferences); the posting part (title, company, location, description cut to `MAX_DESCRIPTION_CHARS`) |
 | `score.py` | `make_client()` | pipeline | one API client per run, with our timeout |
 | `score.py` | `BadAnswer`, `ApiUnavailable`, `SetupBroken` | pipeline | the three kinds of failure (`PLAN.md` 3.3), all subclasses of `ScoringFailed`, each carrying the tokens the failed calls used |
-| `prompt.md` | | pipeline | the instructions to the LLM: page kinds, levels, flags, the place table and order, the reason, the score bands |
+| `prompt.md` | | pipeline | the instructions to the LLM: page kinds, levels, flags, the place table and order, the reason, the scoring steps and table (3b) |
 | `db.py` | `find_by_url()` | dev command | one posting by its link (`score-test` names a saved text with it) |
-| `dev_commands.py` | `score_test()` | dev command | `jobfinder score-test FILE...`, `--from-db N` (N from 1 to 20) or `--url LINK...`. Prints how many it will test and a numbered list of them with their links, then per posting an INPUT block (company, title, location, date, link, description length and first 200 chars) and an OUTPUT block (score and match against the threshold, page kind, level, place, flags, reason, cost and tokens), then a summary table and the total. With `--from-db` and `--url`, saves each fetched description to `data/score-test/last-run/` (`SCORE_TEST_RUN_DIR`, emptied at the start of each live run) in `fetch-test`'s format, so a run can be read in full or scored again. Nothing to the DB, posts nothing |
+| `dev_commands.py` | `score_test()` | dev command | `jobfinder score-test FILE...`, `--from-db N` (N from 1 to 20) or `--url LINK...`. Prints how many it will test and a numbered list of them with their links, then per posting an INPUT block (company, title, location, date, link, description length and first 200 chars) and an OUTPUT block (score and match against the threshold for its place, page kind, level, place, flags, reason, cost and tokens), then a summary table and the total. With `--from-db` and `--url`, saves each fetched description to `data/score-test/last-run/` (`SCORE_TEST_RUN_DIR`, emptied at the start of each live run) in `fetch-test`'s format, so a run can be read in full or scored again. Nothing to the DB, posts nothing |
 | `tests/test_score.py` | | test | good answers, the request's shape, the retry, each failed check, each kind of failure, the cut, the cost, `config.load()`'s errors. A fake client stands in for the API |
 
 **How it runs:**
@@ -293,7 +293,7 @@ score_test(files, from_db, urls)
 
 **Settings:**
 
-- `config.yaml` (template `config.example.yaml`): `resume: data/resume.md`, `preferences: data/preferences.md` (paths; `load()` reads the files), `model: claude-haiku-5-5`, `effort: medium` (Haiku 5.5's default; 3b can try `low`), `threshold: 70` (a placeholder until 3b), `prices:` four fields in dollars per million tokens, blank in the template. Haiku 5.5's are 0.10 input, 0.50 output, 0.125 cache write, 0.01 cache read (Dec 2026, prompts up to 100K tokens). Four fields, not two plus fixed multipliers, because the cache ratios differ by model. Any blank → "cost: unknown". No `name`: the resume has it, and Step 4 pings by Discord user ID.
+- `config.yaml` (template `config.example.yaml`): `resume: data/resume.md`, `preferences: data/preferences.md` (paths; `load()` reads the files), `model: claude-haiku-5-5`, `effort: medium` (Haiku 5.5's default), `thresholds:` (3b), `prices:` four fields in dollars per million tokens, blank in the template. Haiku 5.5's are 0.10 input, 0.50 output, 0.125 cache write, 0.01 cache read (Dec 2026, prompts up to 100K tokens). Four fields, not two plus fixed multipliers, because the cache ratios differ by model. Any blank → "cost: unknown". No `name`: the resume has it, and Step 4 pings by Discord user ID.
 - `.env` (template `.env.example`): `ANTHROPIC_API_KEY`.
 - `score.py`:
   - `MAX_DESCRIPTION_CHARS = 10_000`: measured Dec 18, 2026 on the 25 saved texts in `data/fetch-test/`: median about 4,900 chars, longest about 10,300 (J&J's Workday page). 10,000 cuts only J&J's last ~300 chars (accommodation note, privacy links). Every cut is logged.
@@ -305,7 +305,7 @@ score_test(files, from_db, urls)
 
 **Details:**
 
-- **The answer.** `Answer`'s fields, in the order the model writes them: `page_kind` (`ok`, `closed`, `too_little`, `not_a_job_page`), `experience_level` (`intern`, `new_grad`, `experienced`), `clearance_or_citizenship`, `no_sponsorship`, `place` (one of the 8 places in `PLAN.md` 3.1, or `null`; `canada other` keeps its space, to match the Discord tag), `reason`, `score` (0–100) last, so the model works through the posting before giving a number. Unknown fields are refused (`extra="forbid"`). `Answer` has no docstring on purpose: it would be copied into the schema the model sees.
+- **The answer.** `Answer`'s fields, in the order the model writes them: `page_kind` (`ok`, `closed`, `too_little`, `not_a_job_page`), `experience_level` (`intern`, `new_grad`, `experienced`), `clearance_or_citizenship`, `no_sponsorship`, `place` (one of the 9 places in `PLAN.md` 3.1, or `null`; `canada other` keeps its space, to match the Discord tag), `reason`, `score` (0–100) last, so the model works through the posting before giving a number. Unknown fields are refused (`extra="forbid"`). `Answer` has no docstring on purpose: it would be copied into the schema the model sees.
 - **The schema we send** is `anthropic.transform_schema(Answer)`, worked out once (`ANSWER_SCHEMA`). It adds `additionalProperties: false` and moves rules the API doesn't enforce (score's `minimum`/`maximum`) into the field's description. `Answer` still checks them when the answer comes back, so an out-of-range score is a bad answer.
 - `client.messages.create()`, not `messages.parse()`: we own the "bad answer → ask once more" path, and tests fake a plain response.
 - **Thinking:** not set, so Haiku 5.5 runs adaptive thinking (its default); `effort` in `output_config` sets how much. Turning it off is the wrong lever: lower effort instead. Thinking blocks come before the answer, so text is read by block type, not position.
@@ -320,7 +320,7 @@ score_test(files, from_db, urls)
 
   API errors aren't retried by `score()`: the library already retries `429`, `5xx` and connection errors twice (with waits) before raising. A `400` would fail the same way again.
 - `score()` never stores anything; the caller passes the answer on (Step 4). Only `score` and `experience_level` will be saved, once the posting is sent.
-- `score-test` files use `fetch-test`'s format (first line the link, then the text). For files and `--url`, company, title and location come from the DB if the link (normalized with `simplify.normalize_url()`, then as typed) is there; if not, the link is still scored, with company and title "unknown" (shown as "unknown (not in the DB)"). `--from-db` and `--url` fetch each description live with `get_posting_text.fetch()`; `failed` fetches aren't scored, as in the pipeline. "match" in the output is only score ≥ `threshold` on an `ok` page, for review; Step 4 decides it for real. Long values are wrapped at `LINE_WIDTH = 100` without splitting words or links.
+- `score-test` files use `fetch-test`'s format (first line the link, then the text). For files and `--url`, company, title and location come from the DB if the link (normalized with `simplify.normalize_url()`, then as typed) is there; if not, the link is still scored, with company and title "unknown" (shown as "unknown (not in the DB)"). `--from-db` and `--url` fetch each description live with `get_posting_text.fetch()`; `failed` fetches aren't scored, as in the pipeline. "match" in the output comes from `score.is_match()` (3b). Long values are wrapped at `LINE_WIDTH = 100` without splitting words or links.
 - **Hand-check texts** live in `data/score-test/`, not `data/fetch-test/` (`fetch-test` deletes that folder's files every run):
   - `gruve-outer-page.txt`: `extract()` on the saved pre-2c outer page (`06-gruve.ai.html`): 897 chars of menus and marketing → expect `not_a_job_page`.
   - `omnicom-closed-workday.txt`: a Workday posting Simplify marks closed: a cookie notice, then "The page you are looking for doesn't exist." (1,870 chars, enough to pass Step 2) → expect `closed`.
@@ -333,7 +333,7 @@ score_test(files, from_db, urls)
 2. **Run it once, live:** `uv run jobfinder score-test --url <13 links> 2> run.log | tee results.txt`. `2>` keeps the log lines out of the results file. It fetches and scores one posting at a time, like `run()` will.
 3. **Keep the run:** the fetched texts land in `data/score-test/last-run/`, which the next live run empties, so they were copied to `data/score-test/canada-2026-12-19/` along with `results.txt`. To re-score the same texts later (e.g. after a prompt change): `score-test data/score-test/canada-2026-12-19/*.txt`. That uses the saved text, not the live page, so a score change comes from the prompt.
 
-Results: 12 scored, 1 fetch failed, $0.005 in total, about 4 minutes. The 7 non-engineering postings (AI/ML/Data category) all scored 5–25. Real fits: Amazon 80, Gauntlet 70, InstaLILY 70, Rocscience 55. Problems found:
+Results: 12 scored, 1 fetch failed, $0.005 in total, about 4 minutes. The 7 non-engineering postings (AI/ML/Data category) all scored 5–25. Real fits: Amazon 80, Gauntlet 70, InstaLILY 70, Rocscience 55. Problems found (these scores are from before 3b changed the prompt, so don't compare them with 3b's):
 
 - Rocscience (general software, new grad, Toronto) at 55 is too low: preferences call general software a good fit (65–84).
 - Gauntlet's reason calls crypto "outside your stated preferences"; the preferences don't mention crypto.
@@ -344,17 +344,80 @@ Results: 12 scored, 1 fetch failed, $0.005 in total, about 4 minutes. The 7 non-
 
 **Where the odd postings come from.** Postings that aren't on Simplify's README (Innodata, Synopsys "AI Director", RWS…) are real entries in `listings.json`. The README is a filtered view: Simplify's script (`.github/scripts/util.py`, `filterListings()`) shows a Simplify posting only if its title has a role word ("software eng", "backend", "sre", "data engineer"…) **and** a new-grad word ("new grad", "early career", "junior", "engineer 1"…). On Dec 19 that was about 50 of 251 open postings from the week. That rule also hides good ones (Rocscience – Software Developer), so we keep every posting in the kept categories and let the LLM score them.
 
-**Notes for 3b:**
+### 3b: Tuning the scores, the thresholds and `score-check`
 
-- The hand-picked list (`PLAN.md` 3.5): about 15 saved texts, 5 clear yes, 5 clear no (a senior role, a wrong-country role), 5 borderline. Save them in `data/score-test/` too.
-- Try `effort: low` against `medium` on the same list; compare scores and output tokens.
-- Prompt changes suggested by the Canada test: link the preferences' best/good/poor fit tiers to the score bands, and judge only by what the preferences say.
-- Add a couple of US postings that say "no sponsorship" or "US citizenship required", to test the flags.
+**Files:** `prompt.md`, `data/preferences.md` (not in git), `config.py`, `score.py`, `dev_commands.py` (`score-check`), `__main__.py`, `config.example.yaml`, `tests/test_score.py`, `data/score-check/` (not in git).
+
+Builds `PLAN.md` 3.5.
+
+**What gets built:**
+
+| File | Function | Kind | What it does |
+|---|---|---|---|
+| `config.py` | `Thresholds` | pipeline | the two match thresholds: `canada` and `other` |
+| `score.py` | `is_match(answer, thresholds)` | pipeline | whether a posting is a match: page kind `ok`, and the score is at or above the threshold for its place |
+| `score.py` | `threshold_for(place, thresholds)` | pipeline | `canada` for a place in `CANADIAN_PLACES`, else `other` (`us`, `uk`, or no place) |
+| `dev_commands.py` | `score_check(runs)` | dev command | `jobfinder score-check [--runs N]`. Scores every posting in `data/score-check/` N times. Prints a table (my guess, the scores, would it ping, place, flags), the first run's reasons, and the cost. Saves nothing |
+| `tests/test_score.py` | | test | the threshold for each kind of place, that only `us` and `uk` count as outside Canada, the table, a missing folder, wrong thresholds in `config.yaml` |
+
+**How it runs:**
+
+```
+score_check(runs)
+ ├─ config.load(), _read_check_items()    expected.yaml and the texts it lists
+ ├─ score.score() on the first posting, alone    so the prompt is cached before the rest start
+ ├─ score.score() on all the others, 8 at a time
+ │   BadAnswer / ApiUnavailable: listed as "Not scored", go on
+ │   SetupBroken: print and stop
+ └─ print the table (_would_ping() for the ping column), the reasons, the cost
+```
+
+**Settings:**
+
+- `config.yaml`: `thresholds: {canada: 80, other: 83}`. 80 is the bottom of the "strong fit" band. 83 leaves room under NVIDIA's 84–86; at 85 it would sometimes miss. The old single `threshold` is gone: a `config.yaml` that still has it stops with "missing: thresholds".
+- `dev_commands.py`:
+  - `SCORE_CHECK_RUNS = 3`: enough to see how much a score moves, without costing much.
+  - `SCORE_CHECK_WORKERS = 8`: 48 answers take about 30 seconds instead of minutes, far below the API's rate limits.
+
+**Details:**
+
+- **`data/score-check/`:** one text file per posting (first line the link, then the text) and `expected.yaml`, a list with `file`, `company`, `title`, `location` and `guess`. To add a posting, add its text file and an entry. Company, title and location are kept there, not looked up in the DB, because several of the 16 aren't in it. `data/` isn't in git, so there's no backup.
+- **Where the guesses came from:** the first 8 postings were used to write the rules, so they were always likely to fit. For the other 8, I guessed before seeing any score. The company groups and the degree line below were changed after that.
+- **Changes to `prompt.md`:** the scoring steps and table; the experience rules (count only what's required, use the lowest number in a range, internships count unless the posting says full-time, ignore experience that's only an alternative to a degree); the wider clearance-or-citizenship flag; the `uk` place; `experienced` now means 3+ years, 2 years that must be full-time, or senior.
+- **Bands and table together:** `prompt.md` has the table, not the names of the bands. The table's numbers were chosen to land in the right band.
+- **Reasons can be wrong.** Haiku sometimes credits me with things that aren't on my resume (it mentioned "RAG-style" experience once), or blames a US location although the prompt says to ignore it. The scores were steady anyway.
+
+**Measured (Dec 23, 2026): the 16 postings, 3 runs each, final prompt.** $0.025 in total, about $0.0005 per score. My guesses are left out because the repo is public; `score-check` prints them.
+
+| Posting | Haiku | Pings? |
+|---|---|---|
+| Amazon Canada | 92, 92, 91 | yes |
+| Amplitude, replay infrastructure | 92, 92, 92 | yes |
+| Amazon Robotics | 92, 91, 91 | yes |
+| TD, metadata platforms | 87, 86, 85 | yes |
+| DFX5, AWS developer | 86, 86, 86 | yes |
+| Scotiabank, developer | 86, 86, 84 | yes |
+| InstaLILY | 82, 82, 82 | yes |
+| Intuit, iOS | 65, 65, 65 | no |
+| Roblox, rendering | 32, 35, 30 | no |
+| Twitch, security (US) | 91, 90, 91 | yes |
+| GitLab, backend (UK) | 91, 90, 90 | yes |
+| NVIDIA, full stack (US) | 86, 85, 84 | yes |
+| Aggreko, data engineer (UK) | 73, 71, 70 | no |
+| EY, senior AI engineer (US) | 35, 35, 25 | no |
+| SpaceX, CI/CD (US) | 84, 95, 86 | no, citizenship flag |
+| Amazon Leo (US) | 91, 91, 91 | no, citizenship flag |
+
+SpaceX moves the most because the job is both full stack (tier 3) and CI/CD (tier 1), and Haiku switches between them.
+
+**Haiku or Sonnet.** Tried Dec 23, 2026 on the first 8 postings, with an earlier draft of the prompt (no table yet). Sonnet 5.6 at `low` effort gave good jobs 79–92 and cost about $0.006 a posting; Haiku gave them 70–84 and cost about $0.0004. The table fixed Haiku's bunching, so we stayed with it. Sonnet hasn't been run on the final prompt. Not tried: Haiku at `low` effort.
 
 ## Step 4: Post to Discord
 
 **Notes for when we get there:**
 
+- `score.is_match(answer, settings.thresholds)` already decides the match tag. The ping also needs `clearance_or_citizenship` to be false.
+- One place tag per thread, straight from the LLM's `place`: the city, or `canada other` for a Canadian place without its own tag. No general `canada` tag on top (decided Dec 23, 2026): it could make 6 tags on one thread, and the limit is 5.
 - A forum thread can have at most 5 tags, and a forum at most 20. The tags must be created in the channel first, one per place in `PLAN.md` 3.1.
 - Set the forum's tag matching to "Match All" so filtering by two tags shows posts with both.
 - Forum posts use `thread_name` (e.g. "Company – Title (score)") and `applied_tags`.

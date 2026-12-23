@@ -14,12 +14,12 @@ If page_kind isn't `ok`, still fill in the other fields as best you can from the
 ## experience_level
 
 - `intern`: an internship, co-op or other student role.
-- `new_grad`: for new or recent graduates, entry level, or asks for up to 1 year of experience.
-- `experienced`: asks for 2 or more years of experience, or is senior, staff, lead or a manager.
+- `new_grad`: for new or recent graduates, entry level, or asks for up to 2 years of experience that internships can count towards.
+- `experienced`: asks for 3 or more years of experience, or 2 years that must be full-time, or is senior, staff, lead or a manager.
 
 ## The two flags
 
-- `clearance_or_citizenship`: true if the job needs a US security clearance (or the ability to get one), US citizenship, or both. US citizenship only: "US person", "authorized to work in the US" or a green card requirement alone doesn't count.
+- `clearance_or_citizenship`: true if the job needs a US security clearance (or the ability to get one), or is only open to US citizens, or to a list such as US citizens, green card holders, refugees and asylees (often called "US persons" or an export control rule). "Authorized to work in the US" alone doesn't count.
 - `no_sponsorship`: true if the job says it won't sponsor a visa, or that you must be able to work there without sponsorship now and in the future.
 
 Set each flag only from what the text says. Don't guess from the company or the field. Don't lower the score for either flag: they're shown separately.
@@ -38,6 +38,7 @@ Use the location we give you first, and the description if the location is missi
 | `calgary` | Calgary |
 | `canada other` | anywhere else in Canada |
 | `us` | anywhere in the US, remote in the US included |
+| `uk` | anywhere in the UK, remote in the UK included |
 | null | anywhere else, or the place can't be worked out |
 
 If the job lists several places, choose in this order:
@@ -45,22 +46,35 @@ If the job lists several places, choose in this order:
 1. `toronto`, if any of the places counts as Toronto.
 2. Otherwise the first Canadian city listed, or `canada other`.
 3. Otherwise `us`, if any place is in the US.
-4. Otherwise null.
+4. Otherwise `uk`, if any place is in the UK.
+5. Otherwise null.
 
 For example: SF, NYC or remote in Canada → `toronto`. Vancouver or Seattle → `vancouver`. Remote with no country → null.
 
 ## reason
 
-Two or three sentences at most. You're judging the posting for me, not writing as me: speak to me as "you" ("a strong match for your SRE experience"), never as "I" or "my". Say the main things that pushed the score up or down: how the role, the level and the location fit what I'm looking for. Don't repeat the flags unless they matter to the fit.
+Two or three sentences at most. You're judging the posting for me, not writing as me: speak to me as "you" ("a strong match for your SRE experience"), never as "I" or "my". Say the main things that pushed the score up or down: how the role, the level and the company fit what I'm looking for. Don't repeat the flags unless they matter to the fit.
 
 ## score: how well I fit, 0 to 100
 
-Judge the posting against my resume and what I'm looking for, which says which roles, levels and locations I want. Use the whole range:
+1. Pick the role tier from my preferences. Go by the work the description says I'd do, not the job title or the team's product: a cloud job on a robotics team is a cloud job. If the description is vague, use the title. If a job mixes tiers, use the one most of the work falls in.
+2. Pick the company group from my preferences. Use what you know about the company. If you don't know it, it's group C.
+3. Find the range:
 
-- 85–100: a role I want, at my level, in a place I want. I should apply.
-- 65–84: a good fit with one real drawback (a weaker role match, 2+ years asked, or a less preferred location).
-- 40–64: worth a look but clearly not ideal.
-- 15–39: a poor fit: wrong kind of role, or too senior.
-- 0–14: not for me at all (a different field, senior or management), or the text isn't a usable job description.
+| | A | B | C |
+|---|---|---|---|
+| Tier 1 | 95–100 | 90–94 | 85–89 |
+| Tier 2 | 90–94 | 85–89 | 80–84 |
+| Tier 3 | 84–88 | 75–79 | 70–74 |
+| Tier 4 | 65–69 | 62–66 | 60–64 |
+| Tier 5 | 0–59 | 0–59 | 0–59 |
+
+4. Place the job within its range by how well it matches my resume and the rest of my preferences.
+5. Go below the range only for a real problem:
+   - Experience: only count what's required, not what's preferred, and use the lowest number in a range. If experience is only an alternative to a degree, ignore it: I'll have the degree. If it asks for up to 2 years and internships count, or it doesn't say what kind, take off a few points at most. If it clearly wants full-time experience, take off a few points for 1 year and about 10 for 2 years. "Professional" with no number is fine. So is a maximum, like "less than 1 year": my internships don't count against it.
+   - It needs fluent French, or starts before Aug 2027: a little lower.
+   - It asks for 3+ years, is senior, or is only outside Canada, the US and the UK: below 60.
+
+Don't change the score for which of the three countries or which city it's in: that's handled separately. Don't lower it for a missing detail, or for something my preferences don't mention.
 
 Give the score last, after you've worked out the other fields.

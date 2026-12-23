@@ -69,7 +69,7 @@ jobfinder/
 - **`simplify.py`** (Step 1): the scraper for Simplify. It downloads the newest part of Simplify's job list from GitHub and turns each job into a `Posting`. Each later source gets its own scraper file.
 - **`db.py`** (Steps 1, 2, 4, 5): everything that reads or writes the database. It creates the database the first time, saves postings we haven't seen before, picks which postings still need to be handled, marks a posting as sent to Discord, and counts failures.
 - **`get_posting_text.py`** (Steps 2, 4): opens a posting's link and pulls out the job description. It first tries a plain download. If that gives too little text (common on pages built with JavaScript), it opens the page in a real browser in the background.
-- **`config.py`** (Step 3): loads your settings from `config.yaml` (where your resume and preferences are, the model, the score threshold) and your secrets from `.env` (API key, webhook URLs), so other files can use them. It loads and checks them once, at the start of a run, so a missing file or key stops the run straight away with a clear message.
+- **`config.py`** (Step 3): loads your settings from `config.yaml` (where your resume and preferences are, the model, the score thresholds) and your secrets from `.env` (API key, webhook URLs), so other files can use them. It loads and checks them once, at the start of a run, so a missing file or key stops the run straight away with a clear message.
 - **`score.py`** (Step 3): sends one posting plus your resume and preferences to the LLM. It gets back a score from 0 to 100, a short reason (2–3 sentences at most), and flags like "needs US citizenship".
 - **`prompt.md`** (Step 3): the instructions we give the LLM, as plain text. `score.py` reads this file. It's kept separate so the wording is easy to edit while tuning.
 - **`discord.py`** (Step 4): posts each scored job to your Discord forum with tags (`match`, `no sponsorship`…), and pings you only for matches.
@@ -290,7 +290,7 @@ Scoring happens inside the per-posting loop (see "How a run works"). As soon as 
 
 Send the LLM (Claude, through the Anthropic API) my resume, what I'm looking for (my preferences), and the posting: title, company, location and description. A very long description is cut to 10,000 characters first, so one odd page can't cost a lot or go over the API's size limit. Real descriptions are about 4,900 characters on average; the longest one we've saved (J&J's, about 10,300) loses only its last few lines, a disability-accommodation note and privacy links. Every cut is logged, so if cuts start losing lines that matter (like a citizenship line at the very bottom), we raise the limit. The only filter before this is Simplify's category (1.4): the LLM judges everything else, including fit, seniority, field and location.
 
-We start with Claude Haiku, the cheapest model; 3.5 checks whether it's good enough.
+We use Claude Haiku, the cheapest model; 3.5 explains how we checked it's good enough.
 
 **Paying less for the part that never changes: prompt caching.** Every request has two parts. The first is the same every time: the instructions (`prompt.md`), my resume and my preferences, about 3,900 tokens. The second is the posting, which is different every time. Without help, the API would charge full price to read that same first part again for every posting.
 
@@ -313,10 +313,10 @@ It answers in a fixed format (JSON). We send the API the exact shape the answer 
 
 Writing the shape once means the schema we send and the check we run can't drift apart. The answer has:
 
-- a **score** from 0 to 100: how well I fit. The LLM never sees my threshold, so it doesn't decide what counts as a match: our code does that in Step 4;
+- a **score** from 0 to 100: how well I fit. 3.5 explains how it's worked out. The LLM never sees my thresholds, so it doesn't decide what counts as a match: our code does;
 - the **experience level**: `intern`, `new_grad` or `experienced`;
 - two **flags**, kept separate from the score. They become tags on the Discord post (Step 4):
-  - **clearance or citizenship**: the job needs a US security clearance, US citizenship, or both. I can't apply to these, so they never ping me;
+  - **clearance or citizenship**: the job needs a US security clearance, or is only open to US citizens, or to a list such as US citizens, green card holders and refugees (often called an export control rule). I can't apply to these, so they never ping me;
   - **no sponsorship**: the job says it won't sponsor a visa. This usually means the H-1B visa, and a TN (a US work visa for Canadians) often still works, so it doesn't block anything. It's tagged for me to review;
 - a **place**: one tag for where the job is (below);
 - a short **reason**: 2–3 sentences at most;
@@ -334,20 +334,22 @@ Writing the shape once means the schema we send and the check we run can't drift
 | `calgary` | Calgary |
 | `canada other` | anywhere else in Canada |
 | `us` | anywhere in the US, remote included |
-| none | anywhere else (e.g. the UK), or the place can't be worked out |
+| `uk` | anywhere in the UK, remote included |
+| none | anywhere else, or the place can't be worked out |
 
 If a posting lists several places, the LLM picks in this order:
 
 1. `toronto`, if any of the places counts as Toronto.
 2. Otherwise the first Canadian city listed, or `canada other`. A job I can take in Canada beats a US one.
 3. Otherwise `us`, if any place is in the US.
-4. Otherwise none.
+4. Otherwise `uk`, if any place is in the UK.
+5. Otherwise none.
 
 For example, a job in SF, NYC or remote in Canada gets `toronto`; a job in Vancouver or Seattle gets `vancouver`.
 
 Postings we couldn't get a description for (Step 2) aren't scored: a score from the title alone isn't worth it.
 
-My settings live in `config.yaml` (where my resume and preferences are, the model, how hard it thinks, the threshold, and the model's prices) and the API key in `.env`. The resume and preferences are markdown files in `data/` (`resume.md` and `preferences.md`). `config.yaml` only points to them, so I can edit them without touching the settings file.
+My settings live in `config.yaml` (where my resume and preferences are, the model, how hard it thinks, the two thresholds, and the model's prices) and the API key in `.env`. The resume and preferences are markdown files in `data/` (`resume.md` and `preferences.md`). `config.yaml` only points to them, so I can edit them without touching the settings file.
 
 **How the settings are loaded: a `Settings` bundle.** At the start of a run, the settings are read once and put into a `Settings`: a small bundle with one named field per setting (the resume text, the preferences text, the model, and so on). It's the same idea as a `Posting` (1.4): code writes `settings.model` instead of `config["model"]`. That matters for three reasons:
 
@@ -382,28 +384,67 @@ If the LLM's answer isn't valid JSON or fails our check (3.1), we ask once more.
 
 Scoring prints how many tokens (the pieces of text the LLM counts and charges by) it used, and what that cost. The token count comes back with every answer from the API. The cost needs the model's prices, which I type into `config.yaml` myself. If they're not set, it prints "cost: unknown" and carries on.
 
-### 3.5 Check the scores before trusting them
+### 3.5 How a score is worked out, and checking it
 
-Hand-pick about 15 postings and save their descriptions: 5 I'd definitely apply to, 5 I'd definitely skip (including a senior role and a wrong-country role), and 5 borderline. A dev command scores all of them with Haiku and prints a table: company, title, score, experience level, flags and reason. I read the table, adjust the prompt and run it again, until the obvious ones come out right. Then I set the ping threshold.
+**What the scores mean: bands.** A bare number like 74 is hard to judge, so each range of scores has a plain meaning:
 
-It uses the saved descriptions, not the live links. A live page can change or close between runs; with saved text every run gets the same input, so when a score changes, I know my prompt edit caused it. If Haiku gets the clear cases wrong, try a bigger model like Sonnet.
+| Score | Meaning |
+|---|---|
+| 90–100 | dream job: definitely apply |
+| 80–89 | strong fit |
+| 70–79 | decent fit |
+| 60–69 | maybe: I could apply if I wanted to |
+| below 60 | skip |
+
+**How the LLM gets to a number.** Left to pick a number freely, Haiku gave most good jobs about 80. So it follows steps instead:
+
+1. **Pick the role tier**, from 1 (cloud, SRE, DevOps: what I want most) to 5 (graphics, ML research, non-software). It goes by the work described, not the job title: a cloud job on a robotics team is a cloud job.
+2. **Pick the company group.** A is well-known tech companies (Amazon, GitLab, Shopify). B is other big, established companies (the banks, IBM, Walmart). C is everyone else.
+3. **Look up the range** for that tier and group:
+
+| | A | B | C |
+|---|---|---|---|
+| Tier 1 | 95–100 | 90–94 | 85–89 |
+| Tier 2 | 90–94 | 85–89 | 80–84 |
+| Tier 3 | 84–88 | 75–79 | 70–74 |
+| Tier 4 | 65–69 | 62–66 | 60–64 |
+| Tier 5 | 0–59 | 0–59 | 0–59 |
+
+4. **Place the job in that range** by how well it fits my resume and preferences. It only goes below the range for a real problem, like asking for 3+ years of experience.
+
+The tiers and groups are in `data/preferences.md`, and the steps and the table are in `prompt.md`.
+
+**What the score leaves out.** The score only says how good the job is. These are handled separately:
+
+- **The country.** Canada, the US and the UK are scored the same. Canada comes first through the thresholds below.
+- **Whether I'm allowed to apply.** The flags handle that (3.1).
+- **My chances of getting it.** The LLM would only be guessing.
+
+**The two thresholds.** A job is a match, and can ping me, at **80 in Canada** and **83 anywhere else** (the US, the UK, or a place that couldn't be worked out). A job outside Canada has to be a bit better to be worth it. The LLM never sees these numbers.
+
+**Checking the scores.** I picked 16 real postings and wrote down my own guess for each. A dev command, `jobfinder score-check`, scores all of them and prints the results next to my guesses. Run it after any change to the prompt, my preferences or the model.
+
+- It scores each posting 3 times, because the LLM's score moves a little from run to run.
+- It uses saved descriptions, not the live links. A live page can change or close. With saved text the input is always the same, so I can tell what my edit did.
+
+**The model: Haiku.** With these steps it agrees with me closely enough, for about $0.0005 a posting. Sonnet costs about 13 times more, so it's only worth trying again if Haiku starts getting clear cases wrong.
 
 ### Built in two parts
 
 - **3a.** Scoring (3.1 to 3.4), the settings files, and a dev command, `jobfinder score-test`, for the hand checks below. It scores a few saved texts, the oldest N waiting postings (at most 20, so never the whole database), or links I paste in. For each one it prints what went in (company, title, location, date, link, the start of the description) and what came out (score, page kind, level, place, flags, reason, token count and cost), then a summary table of all of them. It saves nothing to the database and posts nothing.
   - **Trying it on real postings:** first pick the postings with a quick database query (e.g. Canadian postings from the last 5 days), then paste their links into `score-test`. It fetches and scores them one at a time, like a real run. It keeps a copy of each description it fetched, so the same texts can be scored again after a prompt change.
-- **3b.** A dev command that scores the hand-picked list and prints a table of the results (3.5).
+- **3b.** Tuning the prompt and preferences, the two thresholds, and `jobfinder score-check`, which scores the hand-picked list and prints the results next to my guesses (3.5).
 
 **Done when:**
 
 Two kinds of check below. A **test** runs with `uv run pytest`, never uses the internet, and fakes the LLM's answer. A **hand check** sends real text to the real LLM (a few cents); you run it and read the output.
 
-- [ ] 3a (test): Invalid JSON is retried once, then logged and skipped.
-- [ ] 3a (test): Each of the three kinds of failure in 3.3 is reported as its own kind.
-- [ ] 3a (hand check): A page that isn't the job (Gruve's outer page, saved from before Step 2 learned to read its embedded window: menus and marketing, no job) comes back `not_a_job_page`, a closed Workday page `closed`, and a normal posting `ok`.
-- [ ] 3a (hand check): Scoring prints the token count and the cost, or "cost: unknown" when the prices aren't set.
-- [ ] 3a: The API key loads from `.env`, and `.env` isn't in git.
-- [ ] 3b: You're happy with the model choice and the threshold, and both are written into `config.yaml`.
+- [x] 3a (test): Invalid JSON is retried once, then logged and skipped.
+- [x] 3a (test): Each of the three kinds of failure in 3.3 is reported as its own kind.
+- [x] 3a (hand check): A page that isn't the job (Gruve's outer page, saved from before Step 2 learned to read its embedded window: menus and marketing, no job) comes back `not_a_job_page`, a closed Workday page `closed`, and a normal posting `ok`.
+- [x] 3a (hand check): Scoring prints the token count and the cost, or "cost: unknown" when the prices aren't set.
+- [x] 3a: The API key loads from `.env`, and `.env` isn't in git.
+- [x] 3b: You're happy with the model choice and the thresholds, and both are written into `config.yaml`.
 
 ## Step 4: Post to Discord
 
@@ -423,10 +464,10 @@ On the main forum, each thread's name shows the score, and the thread gets tags:
 
 | Tag | When |
 |---|---|
-| **match** | the score is at or above my threshold in `config.yaml`. Our code decides this, not the LLM |
+| **match** | the score is at or above the threshold for its place: 80 in Canada, 83 elsewhere (3.5). Our code decides this, not the LLM |
 | **clearance / citizenship** | the LLM's clearance-or-citizenship flag is set |
 | **no sponsorship** | the LLM's no-sponsorship flag is set |
-| the place, e.g. **toronto** or **us** | the LLM's place (3.1), if it gave one |
+| the place, e.g. **toronto**, **us** or **uk** | the LLM's place (3.1), if it gave one |
 | the source, e.g. **simplify** | always |
 
 A Discord forum can be filtered by tag but not by score, which is why the match tag exists: filtering by "match" shows only matches. To combine tags (e.g. only Toronto matches), set the forum's tag matching to "Match All", so a post must have every selected tag. A thread can have at most 5 tags; these are at most 5. A forum can have at most 20 tags in total; these are about 15 (9 places, 3 others, and a few sources).
