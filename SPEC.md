@@ -17,7 +17,7 @@ Function names starting with `_` (like `_head()`) are helpers used only inside t
 - Develop inside WSL, with the repo in the WSL filesystem (not `/mnt/c`, which is much slower).
 - `uv` manages Python and the libraries; they're listed in `pyproject.toml`. `uv run jobfinder <command>` and `uv run python -m jobfinder <command>` both start `__main__.py`.
 - `.gitignore` lists `data/`, `docs/sessions/`, `docs/notes/`, `.env`, `config.yaml`, the virtual environment and `__pycache__` from the start, so they can never be committed by accident.
-- `CLAUDE.md` loads `PLAN.md` and `SPEC.md` into every Claude Code session.
+- `CLAUDE.md` loads `PLAN.md` into every Claude Code session. `SPEC.md` isn't loaded: `CLAUDE.md` says to read a step's section when it's needed.
 
 ## Step 1: Get new postings
 

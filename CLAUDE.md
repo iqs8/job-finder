@@ -52,8 +52,8 @@ When I start a voice call from this project, remind me to set the voice up, beca
 
 ## Roadmap
 
-The lines below make Claude Code load `PLAN.md` and `SPEC.md` at the start of every session.
+`PLAN.md` is loaded at the start of every session (the line below does it).
+
+`SPEC.md` is not loaded. Before planning, changing or explaining how a step's code works, read that step's section in it. It uses the same step numbers as `PLAN.md`; run `grep -n '^##' SPEC.md` to find the section, and read only that.
 
 @PLAN.md
-
-@SPEC.md
