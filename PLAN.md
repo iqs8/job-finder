@@ -551,10 +551,10 @@ A dev command, `jobfinder discord-test`, scores saved postings and posts them to
 - [x] With "Match All", `canada` + `90+` shows only Canadian jobs scoring 90 or more, and `canada` + `80s` only those scoring 80 to 89.
 - [x] A posting in several places is tagged for one place, by the order in 3.1 (e.g. SF + remote in Canada → `canada` and `toronto`).
 - [x] Matches and "needs a look" posts ping you, and everything else doesn't.
-- [ ] A high-scoring posting flagged clearance/citizen posts but doesn't ping, and one flagged only no sponsorship does ping.
+- [x] A high-scoring posting flagged clearance/citizen posts but doesn't ping, and one flagged only no sponsorship does ping.
 - [x] A job that needs a Canadian clearance isn't tagged clearance/citizen.
 - [x] `process` posts real postings to the jobs forum, and re-running it doesn't post duplicates.
-- [ ] A `not_a_job_page` posting and an iCIMS posting go to "needs a look", a closed one (including a closed Workday page) goes nowhere, and none of them go to the jobs forum.
+- [x] A `not_a_job_page` posting and an iCIMS posting go to "needs a look", a closed one (including a closed Workday page) goes nowhere, and none of them go to the jobs forum.
 
 ## Step 5: Run on its own
 

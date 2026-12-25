@@ -497,7 +497,7 @@ process(dry_run, limit)
 - The live Omnicom page: `closed`.
 - `process --dry-run --limit 4`: 3 to jobs, 1 to "needs a look" (SharkNinja: its link now shows the company's list of openings, which likely means the job is closed).
 - Real runs, `process --limit 5` then `--limit 20`: 20 posts in jobs, 4 in "needs a look", no duplicates, 1 left for the next run (its site timed out). The 20 took about 6.5 minutes, mostly waiting for pages in the browser. 4 were matches, and exactly those 4 got the second message ("needs a look" posts didn't ping yet; that was added afterwards).
-- Not seen in a real run yet: an iCIMS posting, and a closed one.
+- The cases the real runs didn't include, run through `_process_one()` with a temporary DB and the test forum: a match flagged only "no sponsorship" pinged (saved text with that line added); one flagged clearance/citizen (95) didn't; a live iCIMS page and a saved page that isn't a job went to "needs a look"; a live closed Workday page was posted nowhere and marked closed.
 
 ## Step 5: Run on its own
 
