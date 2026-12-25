@@ -529,7 +529,7 @@ Once the post succeeds, save in the database that it was sent, when, and how its
 
 One rare case is left: if the program dies after posting but before saving, that job gets posted twice. That's better than the other order, which could lose a job.
 
-Until Step 5 counts failures, a posting that fails is logged and left for the next run, and `process` moves on to the next one. This covers one job's website being down.
+Until Step 5 counts failures, a posting that fails is logged and left for the next run, and `process` moves on to the next one. This covers one job's website being down. It also covers one odd posting that crashes our code while it's being fetched or scored. If 3 postings in a row do that, `process` stops, because our setup is probably broken. An unexpected error while posting or saving always stops it, so jobs aren't posted without being marked sent.
 
 `process` stops completely if Discord or the LLM is down, since every other posting would fail too. It also stops for a bad API key, a bad bot token or a broken browser. The postings it didn't get to stay waiting for the next run.
 
@@ -562,7 +562,7 @@ A dev command, `jobfinder discord-test`, scores saved postings and posts them to
 
 ### 5.1 The schedule
 
-Windows Task Scheduler starts a run every 15 minutes, inside WSL. Runs missed while the laptop is asleep are fine: the next run catches up. Two runs never overlap. Each run writes what it did to log files in `data/logs/`; old ones are deleted automatically.
+Windows Task Scheduler starts a run every 15 minutes, inside WSL. Runs missed while the laptop is asleep are fine: the next run catches up. Two runs never overlap: a lock file makes a second one stop straight away. It also covers `collect` and `process` when I run them by hand, because two at once could post a job twice. Each run writes what it did to log files in `data/logs/`; old ones are deleted automatically.
 
 ### 5.2 When something goes wrong
 
@@ -573,6 +573,10 @@ If a posting fails partway, the run logs it, sorts the failure into one of these
 | The posting itself is broken | its page crashes our code; the LLM gives a bad answer twice; Discord or the LLM rejects the request as invalid (`400`) | count a failed attempt. At 3 attempts, send one alert and skip it from then on |
 | A service is down | Discord, the LLM or the posting's site is unreachable, broken on its side (`5xx`), or says "slow down" (`429`) | don't count it; the next run tries again. If it's Discord or the LLM, stop this run, because every other posting would fail too |
 | Our setup is broken | a bad API key or bot token (`401`/`403`); the browser can't start | don't count it (or every posting would use up its attempts within an hour). Stop the run, and send one alert, not one per run |
+
+**Unexpected errors count as failed attempts.** If a posting crashes our code while it's being fetched or scored, that's one failed attempt. If 3 postings in a row do that, the run stops and sends an alert naming them. This is the one case where a broken setup can use up attempts, because the program can't tell it apart from 3 odd postings. If it was the setup, fix it and set those postings' attempts back to 0.
+
+**If saving fails,** the run stops and sends an alert naming the job that's on Discord but not marked sent. No more jobs are posted until saving works again. Otherwise each run would post that job again, up to 96 times a day.
 
 These aren't failures, since they end with the posting marked sent or done: no description (Step 2), not really the job or the job closed (Step 3).
 
@@ -590,6 +594,8 @@ If a scraper breaks, or a real download has 0 postings in it, an alert goes to t
 - [ ] Breaking the Simplify URL on purpose posts an alert, and disabling the scheduled task triggers a healthchecks.io email.
 - [ ] A posting that fails 3 times sends exactly one alert and is then skipped; setting `attempts` back to 0 makes the next run retry it.
 - [ ] A run that gets a 304 sends no alert.
+- [ ] Starting `process` by hand while a run is going stops straight away with a clear message.
+- [ ] If saving fails, one alert is sent, and later runs post nothing until saving works again.
 
 ## Step 6: Add more sources
 

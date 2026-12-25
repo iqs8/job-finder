@@ -6,9 +6,12 @@ The fixtures are the JSON-LD blocks cut out of real pages (the full pages are
 """
 
 import http.client
+import io
 import json
 import socket
 import urllib.error
+import urllib.request
+from email.message import Message
 from pathlib import Path
 
 import pytest
@@ -371,3 +374,29 @@ def test_application_form_becomes_posting_page(link: str, page: str) -> None:
 )
 def test_other_links_unchanged(link: str) -> None:
     assert posting_page_url(link) == link
+
+
+# ---------- Links with letters like é ----------
+
+
+@pytest.mark.parametrize(
+    ("link", "requested"),
+    [
+        ("https://acme.com/café?q=1&r=a+b", "https://acme.com/caf%C3%A9?q=1&r=a+b"),
+        ("https://acme.com/caf%C3%A9", "https://acme.com/caf%C3%A9"),  # already converted: left alone
+    ],
+)
+def test_non_ascii_links_are_converted(monkeypatch: pytest.MonkeyPatch, link: str, requested: str) -> None:
+    asked = []
+
+    class Reply(io.BytesIO):
+        headers = Message()
+
+    def open_(request: urllib.request.Request, timeout: float) -> Reply:
+        asked.append(request.full_url)
+        return Reply(b"<html></html>")
+
+    monkeypatch.setattr(get_posting_text, "_wait_turn", lambda: None)
+    monkeypatch.setattr(get_posting_text.urllib.request, "urlopen", open_)
+    assert get_posting_text._fetch_plain(link) == "<html></html>"
+    assert asked == [requested]

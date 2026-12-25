@@ -4,6 +4,7 @@ Uses an in-memory DB and the saved slice of listings.json. No network.
 """
 
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -101,6 +102,27 @@ def test_dry_run_commits_nothing(tmp_path: Path) -> None:
 
 
 # ---------- lookups ----------
+
+
+def test_reading_the_waiting_list_does_not_block_a_save(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dry run in another terminal must not stop `process` from marking a job sent."""
+    monkeypatch.setattr(db, "LOCK_WAIT_SECONDS", 0.2, raising=False)  # fail fast if it does
+    path = tmp_path / "jobfinder.db"  # a real file: an in-memory DB has no locks between connections
+    p = replace(POSTINGS[0], date_posted=datetime.now(timezone.utc))
+    db.open_db(path)
+    db.save_new([p])
+    db.close()
+    db.open_db(path, dry_run=True)
+    assert len(db.to_process()) == 1
+    dry_run = db._conn  # kept open, like a dry run that's still going
+    assert dry_run is not None
+    try:
+        db.open_db(path)
+        db.mark_sent(p, "plain")
+        assert db.to_process() == []
+    finally:
+        db.close()
+        dry_run.close()
 
 
 def test_count_known_and_has_source() -> None:

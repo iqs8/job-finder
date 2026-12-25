@@ -9,7 +9,8 @@ A toolbox: there's no single main function. Other files call these at different 
 - to_process(): returns the postings to work on this run, each one getting its
   description fetched, scored by the LLM and posted to Discord. A posting qualifies if
   it was posted in the last 7 days, hasn't been sent yet, and hasn't failed 3 times;
-  oldest first. The reasons for these rules are in PLAN.md ("How a run works" for the 7 days,
+  oldest first. It ends its read straight away, so a long run doesn't stop other
+  commands from saving. The reasons for these rules are in PLAN.md ("How a run works" for the 7 days,
   Step 5 for the failures).
 - find_by_url(): one posting by its link (score-test uses it to name a saved text)
 - mark_sent() / mark_closed(): called by `process` as soon as a posting is dealt with,
@@ -34,6 +35,16 @@ from jobfinder.models import Posting
 log = logging.getLogger(__name__)
 
 DB_PATH = Path("data/jobfinder.db")
+
+# How long a save waits for another command to let go of the DB before it fails with
+# "database is locked". `collect` holds the DB for reading while it downloads. If
+# `process` gave up during that (sqlite3's default is 5 s), a job already on Discord
+# wouldn't be marked sent, and the next run would post it again. 60 s is far longer
+# than that download normally takes.
+# The other way round isn't covered: if `collect` tries to save while `process` is
+# waiting, `collect` fails at once. That's safe: it saves nothing, not even the ETag, so
+# the next run downloads again. Step 5's lock file will keep the two apart.
+LOCK_WAIT_SECONDS = 60
 
 # CREATE TABLE IF NOT EXISTS does nothing if the table is already there, even if
 # columns were changed here since. Changing a column needs the DB deleted once.
@@ -89,7 +100,7 @@ def open_db(path: Path | str = DB_PATH, dry_run: bool = False) -> None:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     # autocommit=False: a transaction is always open, and nothing reaches the file
     # until commit(). That's what makes --dry-run safe.
-    _conn = sqlite3.connect(path, autocommit=False)
+    _conn = sqlite3.connect(path, timeout=LOCK_WAIT_SECONDS, autocommit=False)
     _conn.executescript(SCHEMA)
     _dry_run = dry_run
 
@@ -182,6 +193,15 @@ def to_process(now: datetime | None = None) -> list[Posting]:
         """,
         (since, MAX_ATTEMPTS),
     ).fetchall()
+    # Reading locks the DB against saves by other commands until the transaction ends (the
+    # lock starts in open_db(), which reads the file). A dry run never commits, so without
+    # this it would hold the lock the whole time, and a real `process` couldn't mark its
+    # jobs as sent. This also throws away anything not committed yet. That's fine: real
+    # postings are committed by save_new() before this is called, and if `collect` crashed
+    # partway, its ETag must not be saved without its postings. (In a dry run that collects
+    # and then processes on one connection, a second to_process() wouldn't see the
+    # postings that were never saved.)
+    _db().rollback()
     return [_to_posting(row) for row in rows]
 
 

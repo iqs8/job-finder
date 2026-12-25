@@ -30,6 +30,16 @@ from jobfinder.models import Posting
 
 log = logging.getLogger(__name__)
 
+# `process` stops after this many unexpected errors in a row. One or two can be odd
+# postings; three suggests something of ours is broken (e.g. prompt.md is missing), and
+# going on would download every waiting page for nothing.
+MAX_UNEXPECTED_IN_A_ROW = 3
+
+
+class UnexpectedError(Exception):
+    """Fetching or scoring one posting, or building its post, raised an error we didn't
+    plan for. The original error is its __cause__."""
+
 
 def collect(dry_run: bool, use_etag: bool, chunk_bytes: int) -> None:
     """Gets new postings from Simplify and saves them to the DB.
@@ -67,17 +77,27 @@ def _process_one(
 ) -> str:
     """Take one posting through Steps 2-4: get its text, score it, post it, mark it.
     Returns where it went: "jobs", "needs a look" or "closed". With no target (a dry run)
-    it prints the post instead of sending it, and marks nothing."""
+    it prints the post instead of sending it, and marks nothing.
+
+    An error we didn't plan for becomes UnexpectedError, but only before sending: until
+    then nothing has happened, so it's safe to skip this posting. While sending or
+    saving, it's raised as it is and stops the run. Otherwise, if saving kept failing,
+    every job would be posted without being marked sent, and posted again next run."""
     name = f"{posting.company} – {posting.title}"
-    fetched = get_posting_text.fetch(posting)
-    answer = None
-    if fetched.method == "closed":
-        post = None
-    elif fetched.method == "failed":
-        post = discord.failed_post(posting, fetched.reason)
-    else:
-        answer = score.score(posting, fetched.text, settings, client).answer
-        post = discord.scored_post(posting, fetched, answer, settings.thresholds)
+    try:
+        fetched = get_posting_text.fetch(posting)
+        answer = None
+        if fetched.method == "closed":
+            post = None
+        elif fetched.method == "failed":
+            post = discord.failed_post(posting, fetched.reason)
+        else:
+            answer = score.score(posting, fetched.text, settings, client).answer
+            post = discord.scored_post(posting, fetched, answer, settings.thresholds)
+    except (get_posting_text.SiteUnavailable, get_posting_text.BrowserUnavailable, score.ScoringFailed):
+        raise  # the failures we planned for: process() handles each kind
+    except Exception as e:
+        raise UnexpectedError(f"{type(e).__name__}: {e}") from e
 
     if target is None:
         print(f"\n{name}\n{discord.describe(post) if post else '  Closed: posted nowhere.'}")
@@ -93,7 +113,11 @@ def _process_one(
     # Straight after posting: anything that goes wrong in between posts the job twice.
     # A score is only saved for a real description; otherwise it's a meaningless 0.
     scored = answer if answer and answer.page_kind == "ok" else None
-    db.mark_sent(posting, fetched.method, scored.score if scored else None, scored.experience_level if scored else None)
+    try:
+        db.mark_sent(posting, fetched.method, scored.score if scored else None, scored.experience_level if scored else None)
+    except Exception:
+        log.error("on Discord but not marked sent, so the next run will post it again: %s (%s)", name, posting.normalized_url)
+        raise  # stops the run
     log.info("posted to %s%s: %s", post.forum, " with a ping" if post.ping else "", post.name)
     return post.forum
 
@@ -108,6 +132,9 @@ def process(dry_run: bool, limit: int | None) -> None:
     left for the next run and the rest go on. If Discord or the LLM is down, or our setup
     is broken (a bad key or token, no browser), it stops: every other posting would fail
     too. They stay waiting for the next run.
+    An error we didn't plan for while fetching or scoring is logged in full, and that
+    posting is left for the next run too. After 3 of those in a row it stops, because then
+    our setup is probably broken. An unplanned error while posting or saving always stops it.
     Saves, straight after each posting: that it was sent, when, how its text was fetched,
     its score and level. Closed jobs are marked done.
     Prints: why it stopped, if it did, and how many postings went where. With --dry-run
@@ -127,16 +154,29 @@ def process(dry_run: bool, limit: int | None) -> None:
 
     client = score.make_client(settings)
     results: Counter[str] = Counter()
+    unexpected = 0  # in a row: back to 0 when a posting gets all the way through
     db.open_db(dry_run=dry_run)
     try:
         postings = db.to_process()[:limit]
         for posting in postings:
             try:
                 results[_process_one(posting, settings, client, target, tag_ids)] += 1
+                unexpected = 0
             except (get_posting_text.SiteUnavailable, score.BadAnswer, discord.BadPost) as e:
                 # Only this posting's problem. Step 5 will count the last two as attempts.
                 log.warning("left for the next run: %s – %s: %s: %s", posting.company, posting.title, type(e).__name__, e)
+                # These don't change `unexpected`: they say nothing about our own code.
                 results["left for the next run"] += 1
+            except UnexpectedError as e:
+                log.error("unexpected error, left for the next run: %s – %s (%s)",
+                          posting.company, posting.title, posting.normalized_url, exc_info=e.__cause__)
+                results["left for the next run"] += 1
+                unexpected += 1
+                if unexpected == MAX_UNEXPECTED_IN_A_ROW:
+                    print(f"\n{unexpected} unexpected errors in a row, stopping. The rest wait for the next run. Look at "
+                          "the errors in the log above: if they're all the same, our setup is probably broken; if they "
+                          "differ, it's more likely the postings.")
+                    break
     except (score.ApiUnavailable, discord.DiscordUnavailable) as e:
         print(f"\nThe LLM or Discord is down for now, stopping. The rest wait for the next run. ({e})")
     except (score.SetupBroken, discord.DiscordSetupBroken, get_posting_text.BrowserUnavailable) as e:

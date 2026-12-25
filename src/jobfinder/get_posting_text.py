@@ -26,7 +26,8 @@ What can go wrong, and what fetch() does:
   is left alone and the next run tries again (PLAN.md Step 5, "a service is down").
 - The browser can't start or has crashed: raises BrowserUnavailable. That's our
   setup, not the posting, so the run stops instead of failing every posting.
-- Anything else raising is a bug.
+- Anything else raising is a bug. `process` logs it and leaves that posting for the next
+  run.
 
 The browser starts the first time a posting needs it and stays open for the rest of
 the run, so call close() at the end.
@@ -43,7 +44,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Literal
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import trafilatura
 from playwright.sync_api import Browser, BrowserContext, Playwright, Route, sync_playwright
@@ -385,11 +386,18 @@ def read_description(html: str, url: str | None = None) -> Reading:
 # ---------- Plain download ----------
 
 
+def _ascii_url(url: str) -> str:
+    """The link with letters like é written as %C3%A9, because urllib can't send them as
+    they are (a browser converts them itself). Everything else stays, so a link that
+    already has %C3%A9 isn't converted twice."""
+    return re.sub(r"[^\x00-\x7f]+", lambda match: quote(match[0]), url)
+
+
 def _fetch_plain(url: str) -> str:
     """Download the page without running JavaScript. Raises on HTTP errors and timeouts."""
     _wait_turn()
     req = urllib.request.Request(
-        url,
+        _ascii_url(url),  # only for the download: the link in the DB stays as it was
         headers={
             "User-Agent": USER_AGENT,
             "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",

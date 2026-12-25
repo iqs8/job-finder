@@ -4,6 +4,7 @@ Discord's replies are written here, and fetching and scoring are faked."""
 import io
 import itertools
 import json
+import sqlite3
 import urllib.error
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -377,6 +378,67 @@ def test_down_or_broken_stops_and_keeps_the_rest_waiting(pipeline: dict, stage: 
     pipeline[stage] = {"SRE 2": error}
     cli.process(dry_run=False, limit=None)
     assert len(pipeline["sent"]) == 1 and _waiting(pipeline) == ["SRE 2", "SRE 3"]
+
+
+@pytest.mark.parametrize("stage", ["fetch", "score"])
+def test_an_odd_posting_does_not_block_the_rest(pipeline: dict, caplog: pytest.LogCaptureFixture, stage: str) -> None:
+    pipeline[stage] = {"SRE 1": ValueError("odd page")}
+    cli.process(dry_run=False, limit=None)
+    assert len(pipeline["sent"]) == 2 and _waiting(pipeline) == ["SRE 1"]
+    assert "Traceback" in caplog.text and "odd page" in caplog.text
+
+
+@pytest.mark.parametrize("error", [RuntimeError("isn't in the DB"), sqlite3.OperationalError("database is locked")])
+def test_a_failed_save_stops_the_run(
+    pipeline: dict, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, error: Exception
+) -> None:
+    """Going on would post every job without marking any as sent. The log names the job."""
+    def broken(*args: object) -> None:
+        raise error
+
+    monkeypatch.setattr(db, "mark_sent", broken)
+    with pytest.raises(type(error)):
+        cli.process(dry_run=False, limit=None)
+    assert len(pipeline["sent"]) == 1
+    assert "not marked sent" in caplog.text and "Acme – SRE 1 (https://acme.com/1)" in caplog.text
+
+
+def test_an_unexpected_error_while_posting_stops_the_run(pipeline: dict) -> None:
+    pipeline["send"] = {"SRE 1": ValueError("bug")}
+    with pytest.raises(ValueError):
+        cli.process(dry_run=False, limit=None)
+    assert pipeline["sent"] == [] and len(_waiting(pipeline)) == 3
+
+
+def _add_postings(world: dict, *numbers: int) -> None:
+    db.open_db()
+    db.save_new([_posting(n) for n in numbers])
+    db.close()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_unexpected_errors_in_a_row_stop_the_run(
+    pipeline: dict, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture, dry_run: bool
+) -> None:
+    """A site being down in between neither counts nor resets the count."""
+    _add_postings(pipeline, 4, 5)
+    odd = ValueError("odd")
+    pipeline["fetch"] = {"SRE 1": odd, "SRE 2": get_posting_text.SiteUnavailable("503"), "SRE 3": odd, "SRE 4": odd}
+    cli.process(dry_run=dry_run, limit=None)
+    assert pipeline["sent"] == [] and len(_waiting(pipeline)) == 5
+    out = capsys.readouterr().out
+    assert "3 unexpected errors in a row" in out and "SRE 5" not in out
+    assert caplog.text.count("Traceback") == 3
+
+
+@pytest.mark.parametrize("done", [TEXT, Fetched("gone", "closed")])
+def test_a_finished_posting_resets_the_count(pipeline: dict, done: Fetched) -> None:
+    _add_postings(pipeline, 4, 5, 6)
+    odd = ValueError("odd")
+    pipeline["fetch"] = {"SRE 1": odd, "SRE 2": odd, "SRE 3": done, "SRE 4": odd, "SRE 5": odd}
+    cli.process(dry_run=False, limit=None)
+    assert pipeline["sent"][-1] == ("1", "92 · Acme – SRE 6")
+    assert _waiting(pipeline) == ["SRE 1", "SRE 2", "SRE 4", "SRE 5"]
 
 
 def test_discord_test_only_uses_the_test_forum(pipeline: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

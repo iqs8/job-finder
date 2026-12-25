@@ -152,7 +152,7 @@ Then it prints how many open postings were collected, how many are new, and the 
 **Settings:**
 
 - `simplify.py`: `RETRY_CHUNK_BYTES = 1_000_000` (~1,300 postings, 3–4 weeks of the file); `MIN_OVERLAP = 3` (why 3: `PLAN.md` 1.3).
-- `db.py`: `DB_PATH = data/jobfinder.db`; `DATE_FORMAT = %Y-%m-%d %H:%M`.
+- `db.py`: `DB_PATH = data/jobfinder.db`; `DATE_FORMAT = %Y-%m-%d %H:%M`; `LOCK_WAIT_SECONDS = 60`: how long a save waits while another command is using the DB (Step 4 Details, "Two commands at once").
 
 **Details:**
 
@@ -178,6 +178,7 @@ Builds `PLAN.md` Step 2, including picking the waiting postings.
 | `get_posting_text.py` | `fetch_url(url)` | pipeline | does the work for one link and returns a `PageResult` with every detail (used by `fetch()` and `fetch-test`) |
 | `get_posting_text.py` | `close()` | pipeline | shuts the browser down at the end of a run |
 | `get_posting_text.py` | `posting_page_url()` | pipeline | application-form link → the posting's own page (Lever, Ashby, Workable) |
+| `get_posting_text.py` | `_ascii_url()` | pipeline | writes letters like `é` in a link as `%C3%A9` for the plain download, which can't send them as they are. Parts already written that way stay the same, and so does the link in the DB |
 | `get_posting_text.py` | `read_description()` | pipeline | one page's HTML → a `Reading`: JSON-LD first, then trafilatura (swapped on `PAGE_TEXT_FIRST_HOSTS`) |
 | `get_posting_text.py` | `jsonld_description()` | pipeline | the description from the page's `JobPosting` JSON-LD block, as plain text |
 | `get_posting_text.py` | `extract()` | pipeline | trafilatura's guess at the page's main text |
@@ -196,7 +197,7 @@ fetch(posting)
  └─ fetch_url(url)
      ├─ posting_page_url()     apply-form link → posting page
      ├─ _skips_plain()         host in NO_PLAIN_HOSTS? straight to the browser
-     ├─ _fetch_plain()         plain download (Chrome User-Agent), after _wait_turn()
+     ├─ _fetch_plain()         plain download (Chrome User-Agent) of _ascii_url(), after _wait_turn()
      ├─ read_description()     JSON-LD, then trafilatura
      ├─ _is_embed_link()       ?gh_jid= link? only JSON-LD counts from the plain download
      ├─ _get_context()         start the browser (outside the per-page try: can't start → BrowserUnavailable)
@@ -228,7 +229,7 @@ fetch(posting)
 
 - One browser and one session for the whole run, started only when first needed. Keeping the session keeps cookies, so a passed bot check carries over to the next page from that site.
 - Bot checks are never disguised around. iCIMS on `*.icims.com` shows a CAPTCHA to automated browsers (about 5% of postings); those end as `failed`.
-- Outcomes: **blocked or gone** (403, 404, 410, a CAPTCHA, too little text, an unknown domain) → `failed`. **Down for now** (5xx, 429, timeout, dropped connection, on the last thing tried) → `SiteUnavailable`. **Browser can't start or crashed** → `BrowserUnavailable`. Anything else raising is a bug.
+- Outcomes: **blocked or gone** (403, 404, 410, a CAPTCHA, too little text, an unknown domain) → `failed`. **Down for now** (5xx, 429, timeout, dropped connection, on the last thing tried) → `SiteUnavailable`. **Browser can't start or crashed** → `BrowserUnavailable`. Anything else raising is a bug: `process` logs it and leaves that posting for the next run (Step 4).
 - More gotchas (Workday's 429, IncompleteRead, DNS errors in WSL) are in `docs/decisions.md`.
 
 **Measured:**
@@ -425,6 +426,7 @@ Builds `PLAN.md` Step 4. Tried on the real Discord on Dec 24, 2026 (see Measured
 |---|---|---|---|
 | `__main__.py` | `process(dry_run, limit)` | real command | `jobfinder process [--limit N] [--dry-run]`. Takes each waiting posting through Steps 2–4 |
 | `__main__.py` | `_process_one()` | pipeline | one posting: fetch, score, post, mark |
+| `__main__.py` | `UnexpectedError` | pipeline | an error we didn't plan for, raised before anything was sent |
 | `__main__.py` | `discord_setup(dry_run)` | real command | `jobfinder discord-setup [--dry-run]`. Creates the tags in the test forum, then the jobs forum |
 | `dev_commands.py` | `discord_test(files, dry_run, previews)` | dev command | `jobfinder discord-test [FILE...] [--dry-run] [--previews]`. Scores saved texts once and posts them to the test forum |
 | `discord.py` | `scored_post()`, `failed_post()` | pipeline | decide what to post: return a `Post`, or `None` for a closed job. No internet |
@@ -443,7 +445,7 @@ Builds `PLAN.md` Step 4. Tried on the real Discord on Dec 24, 2026 (see Measured
 ```
 process(dry_run, limit)
  ├─ config.load(), config.load_discord(), discord.load_tag_ids()    anything missing: stop here
- ├─ db.to_process()[:limit]
+ ├─ db.to_process()[:limit]          ends its read straight away, so other commands can save
  └─ per posting: _process_one()
      ├─ get_posting_text.fetch()     closed → no post; failed → discord.failed_post()
      ├─ score.score()                only if there's a description
@@ -451,6 +453,8 @@ process(dry_run, limit)
      ├─ discord.send()
      └─ db.mark_sent() or db.mark_closed()
      SiteUnavailable / BadAnswer / BadPost: log it, go on to the next posting
+     UnexpectedError (anything unplanned before send()): log it in full, go on; 3 in a row: stop
+     anything unplanned in send(), mark_sent() or mark_closed(): stop
      ApiUnavailable / DiscordUnavailable / SetupBroken / DiscordSetupBroken / BrowserUnavailable: stop
 ```
 
@@ -465,6 +469,7 @@ process(dry_run, limit)
   - `SHOW_PREVIEWS = False`: real posts hide the preview box. Change it here after comparing both.
   - `ARCHIVE_AFTER_MINUTES = 10_080`: 7 days, the longest Discord allows. Discord limits how many active threads a server can have, but its docs don't say the number.
   - `TIMEOUT_SECONDS = 30`, `MAX_TRIES = 5`, `MAX_WAIT_SECONDS = 60`: how long to wait for an answer, how many "slow down" replies to accept, and the longest wait before leaving it for the next run.
+- `__main__.py`: `MAX_UNEXPECTED_IN_A_ROW = 3`: one or two unexpected errors can be odd postings; three suggests our setup is broken.
 - `get_posting_text.py`: `CLOSED_SENTENCES`: Workday's "The page you are looking for doesn't exist."
 
 **Details:**
@@ -485,6 +490,8 @@ process(dry_run, limit)
 - **Permissions:** the bot's role needs View Channels, Send Messages, Send Messages in Threads (for the ping) and Read Message History (turned on together with it; not tried without). Manage Channels is only needed by `discord-setup`. As an invite link number, all five are `permissions=274877975568`.
 - **The date** in each post ("Posted") is `date_posted` from the DB, the day only. `collect` copied it there from Simplify's entry (1a Details). We don't store when we first found a job; the time on the Discord post is close to that once Step 5 runs every 15 minutes.
 - **No need to work through every waiting job by hand.** `process --limit N` does a batch, oldest first, and the rest stay waiting. Any not reached within 7 days of being posted drop out of the window and are never posted, which is fine. On Dec 24, 2026, 114 were left waiting on purpose. At about 20 seconds each that's roughly 40 minutes, so clear them or let them expire before turning on Step 5, or its first run will be long and ping a lot.
+- **One odd posting doesn't block the rest.** Postings go oldest first, so one that crashed the run would crash every later run too, until it was over 7 days old. So an unplanned error while fetching, scoring or building the post only skips that posting. Only a posting that gets all the way through (posted, marked closed, or printed in a dry run) resets the count of 3. `SiteUnavailable`, `BadAnswer` and `BadPost` neither add to it nor reset it. An unplanned error while posting or saving always stops the run: going on could post every job without marking any as sent. If `mark_sent()` fails, the log names the job that is on Discord but not marked, because the next run will post it again. Until Step 5 counts failures, an odd posting is tried again every run, and three in a row at the front would still stop each run there.
+- **Two commands at once.** Any open transaction that has read the DB blocks other commands from saving, and one starts in `open_db()`. If `mark_sent()` can't save, the job is on Discord but not marked, so it gets posted twice. `to_process()` therefore ends its read with a rollback, so a long dry run holds nothing. `collect` still holds the DB while it downloads, so a save waits up to 60 s for it. If `collect` tries to save while `process` is waiting, `collect` fails at once with "database is locked": nothing is saved, and the next run downloads again. Two real `process` runs at once can still post a job twice, until Step 5's lock file.
 - **Closed jobs** get `attempts = 3` and `last_error = 'closed'`, so `to_process()` skips them.
 - **Saved score:** `NULL` when the text wasn't a real job description, because the LLM's 0 there isn't a judgment of the job.
 - **Closed Workday pages** are checked before the length limits, so a long cookie notice (Omnicom) doesn't hide the sentence. A CAPTCHA isn't detected as such: it shows up as too little text.
