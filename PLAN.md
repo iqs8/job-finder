@@ -63,24 +63,24 @@ jobfinder/
 
 **The program (`src/jobfinder/`)**, in the order the steps build it:
 
-- **`__main__.py`** (Steps 0, 1, 5): where the program starts. It defines every command you can type (like `jobfinder run` or `jobfinder fetch-test`) and links each one to a function. The code for the real commands is written here, because they're the actual pipeline: `jobfinder run` does one full pass (scrape, save, get text, score, post), and `jobfinder collect` does just the scrape-and-save part. The task scheduler runs `jobfinder run` every 15 minutes. The dev commands' code lives in `dev_commands.py`.
-- **`dev_commands.py`** (Steps 1, 2, 3): the code behind the dev commands. These are like bigger tests you run by hand: each one tries one stage on real sites and prints what happened. For example, `jobfinder fetch-test` downloads a few job pages and shows what text it got. Their names are defined in `__main__.py` with all the other commands, but their code lives here because they aren't part of the real pipeline. They never change the database or post to Discord. Unlike `tests/`, they use the live internet, and you read the output yourself.
+- **`__main__.py`** (Steps 0, 1, 4, 5): where the program starts. It defines every command you can type (like `jobfinder run` or `jobfinder fetch-test`) and links each one to a function. The code for the real commands is written here, because they're the actual pipeline: `jobfinder run` does one full pass (scrape, save, get text, score, post), `jobfinder collect` does just the scrape-and-save part, and `jobfinder process` does the rest (get text, score, post). `jobfinder discord-setup` creates the forum tags, and you only run it when they change. The task scheduler runs `jobfinder run` every 15 minutes. The dev commands' code lives in `dev_commands.py`.
+- **`dev_commands.py`** (Steps 1, 2, 3, 4): the code behind the dev commands. These are like bigger tests you run by hand: each one tries one stage on real sites and prints what happened. For example, `jobfinder fetch-test` downloads a few job pages and shows what text it got. Their names are defined in `__main__.py` with all the other commands, but their code lives here because they aren't part of the real pipeline. They never change the database, and only `discord-test` posts to Discord, only in the test forum. Unlike `tests/`, they use the live internet, and you read the output yourself.
 - **`models.py`** (Step 1): defines a `Posting`, the information we keep about each job: company, title, link, location and date posted. Every scraper turns what it finds into `Posting`s, so the rest of the program treats all job sites the same way. These are what get saved in the database.
 - **`simplify.py`** (Step 1): the scraper for Simplify. It downloads the newest part of Simplify's job list from GitHub and turns each job into a `Posting`. Each later source gets its own scraper file.
 - **`db.py`** (Steps 1, 2, 4, 5): everything that reads or writes the database. It creates the database the first time, saves postings we haven't seen before, picks which postings still need to be handled, marks a posting as sent to Discord, and counts failures.
 - **`get_posting_text.py`** (Steps 2, 4): opens a posting's link and pulls out the job description. It first tries a plain download. If that gives too little text (common on pages built with JavaScript), it opens the page in a real browser in the background.
-- **`config.py`** (Step 3): loads your settings from `config.yaml` (where your resume and preferences are, the model, the score thresholds) and your secrets from `.env` (API key, webhook URLs), so other files can use them. It loads and checks them once, at the start of a run, so a missing file or key stops the run straight away with a clear message.
+- **`config.py`** (Steps 3, 4): loads your settings from `config.yaml` (where your resume and preferences are, the model, the score thresholds, the Discord forums) and your secrets from `.env` (API key, Discord bot token), so other files can use them. It loads and checks them once, at the start of a run, so a missing file or key stops the run straight away with a clear message.
 - **`score.py`** (Step 3): sends one posting plus your resume and preferences to the LLM. It gets back a score from 0 to 100, a short reason (2–3 sentences at most), and flags like "needs US citizenship".
 - **`prompt.md`** (Step 3): the instructions we give the LLM, as plain text. `score.py` reads this file. It's kept separate so the wording is easy to edit while tuning.
-- **`discord.py`** (Step 4): posts each scored job to your Discord forum with tags (`match`, `no sponsorship`…), and pings you only for matches.
+- **`discord.py`** (Step 4): posts each scored job to your Discord forum with tags (`canada`, `90+`, `no sponsorship`…), and pings you only for matches. It also creates those tags in the first place.
 
 **Everything else:**
 
 - **`tests/`**: automated checks, run with `uv run pytest`. They never use the internet. **`fixtures/`** holds saved copies of real pages and Simplify data for them to check against.
-- **`data/`** (not in git): the files the program makes and uses while it runs. That's the database (`jobfinder.db`), your resume, and the log files. The logs are what the main program writes as it runs on its own every 15 minutes: one line per event, like "12 new postings" or "posting 123: page returned 403". They're how you check afterwards what happened. `data/` also holds output from the dev commands, e.g. pages `fetch-test` saved so you can look at them.
+- **`data/`** (not in git): the files the program makes and uses while it runs. That's the database (`jobfinder.db`), your resume, the list of Discord tag IDs (Step 4), and the log files. The logs are what the main program writes as it runs on its own every 15 minutes: one line per event, like "12 new postings" or "posting 123: page returned 403". They're how you check afterwards what happened. `data/` also holds output from the dev commands, e.g. pages `fetch-test` saved so you can look at them.
 - **`docs/`**: docs about the project. `sessions/` (my notes after each session) and `notes/` (the code map: which function is in which file) aren't in git.
 - **`config.example.yaml` → `config.yaml`**: your settings. The example is in git with placeholder values. You copy it to `config.yaml` and fill in your own, and that copy isn't in git because it holds personal details.
-- **`.env.example` → `.env`**: same idea for secrets (API key, webhook URLs). Never in git.
+- **`.env.example` → `.env`**: same idea for secrets (API key, Discord bot token). Never in git.
 - **`.gitignore`**: the list of files git must never save (`data/`, `.env`, `config.yaml`…).
 - **`pyproject.toml`**: the project's name and the libraries it needs. `uv` reads it to install them.
 - **`CLAUDE.md`, `PLAN.md`, `SPEC.md`, `LATER.md`**: how we work; this plan (what and why, in plain English); the spec (how each step is built: files, functions, numbers); and parked ideas.
@@ -265,7 +265,8 @@ Some pages are built by JavaScript, so a plain download is almost empty. Then we
 | What happened | What we do |
 |---|---|
 | We got the description | go on to scoring (Step 3) |
-| Blocked or gone: a bot check, a dead page, too little text even in the browser | no score; it goes to the "couldn't fetch posting" channel (Step 4) and is marked sent |
+| Blocked or gone: a bot check, a dead page, too little text even in the browser | no score; it goes to the "needs a look" forum (Step 4) and is marked sent |
+| Closed: Workday's page says "The page you are looking for doesn't exist." | no score, posted nowhere, marked done (added in Step 4) |
 | The site is down for now (it's broken on its side, or says "slow down", or doesn't answer) | leave the posting alone; the next run tries again |
 | Our browser can't start or has crashed | stop the whole run: otherwise every posting that needs the browser would end up "blocked" |
 
@@ -316,13 +317,13 @@ Writing the shape once means the schema we send and the check we run can't drift
 - a **score** from 0 to 100: how well I fit. 3.5 explains how it's worked out. The LLM never sees my thresholds, so it doesn't decide what counts as a match: our code does;
 - the **experience level**: `intern`, `new_grad` or `experienced`;
 - two **flags**, kept separate from the score. They become tags on the Discord post (Step 4):
-  - **clearance or citizenship**: the job needs a US security clearance, or is only open to US citizens, or to a list such as US citizens, green card holders and refugees (often called an export control rule). I can't apply to these, so they never ping me;
+  - **clearance or citizenship**: the job needs a US security clearance, or is only open to US citizens, or to a list such as US citizens, green card holders and refugees (often called an export control rule). I can't apply to these, so they never ping me. A Canadian clearance doesn't set this flag, because I can get one;
   - **no sponsorship**: the job says it won't sponsor a visa. This usually means the H-1B visa, and a TN (a US work visa for Canadians) often still works, so it doesn't block anything. It's tagged for me to review;
 - a **place**: one tag for where the job is (below);
 - a short **reason**: 2–3 sentences at most;
 - whether the text is really the job (3.2).
 
-**The place.** The LLM picks one from a fixed list. It goes by the posting's location, which we pass in the prompt, and the description. The location comes from Simplify and is almost always there, but it's written many different ways, and it's optional (a source may leave it out), so the description is the backup. It becomes a tag in Step 4, so I can filter the forum by city.
+**The place.** The LLM picks one from a fixed list. It goes by the posting's location, which we pass in the prompt, and the description. The location comes from Simplify and is almost always there, but it's written many different ways, and it's optional (a source may leave it out), so the description is the backup. In Step 4 it becomes a country tag, plus a city tag for the Canadian cities, so I can filter the forum by either.
 
 | Place | Covers |
 |---|---|
@@ -363,10 +364,10 @@ A page can download fine and still not be the posting: the text can be a cookie 
 
 | Answer | Meaning | Where it goes (Step 4) |
 |---|---|---|
-| ok | a real job description | the main Discord forum |
+| ok | a real job description | the jobs forum |
 | closed | the page says the job is closed | nowhere: logged and skipped |
-| too little | only a line or two about the job | the "couldn't read posting" channel |
-| not a job page | a cookie, login, error or CAPTCHA page, or menus and marketing | the "couldn't read posting" channel |
+| too little | only a line or two about the job | the "needs a look" forum |
+| not a job page | a cookie, login, error or CAPTCHA page, or menus and marketing | the "needs a look" forum |
 
 Closed jobs are expected now and then (Simplify can add a posting days late), so they're skipped quietly. The other two mean the scraper or the site is off, and you'll want to look.
 
@@ -450,49 +451,100 @@ Two kinds of check below. A **test** runs with `uv run pytest`, never uses the i
 
 ### 4.1 Where each posting goes
 
-Each posting goes to one place, and each Discord channel has its own webhook (a private link that lets the program post there):
+There are three Discord forums. In a forum, every post is its own thread.
 
-| Case | Channel | The message has | Ping? |
+- **jobs:** every job we scored.
+- **needs a look:** jobs we couldn't score properly, so I can check them myself.
+- **test:** everything `jobfinder discord-test` posts (4.6). Real runs never post here.
+
+Where a real posting goes:
+
+| Case | Forum | The post has | Ping? |
 |---|---|---|---|
-| Scored, a real description | main forum, as its own thread | score, reason, location, flags, link | only if it's a match |
-| Scored, but too little or not a job page | "couldn't read posting" | company, title, link, how we fetched it, the LLM's reason, the first ~300 characters | no |
+| Scored, a real description | **jobs** | score, reason, location, flags, source, link | only if it's a match |
+| Scored, but too little or not a job page | **needs a look** | company, title, link, how we fetched it, the LLM's reason, the first ~300 characters | no |
+| Couldn't get the description | **needs a look** | company, title, location, link, why it failed (e.g. "HTTP 403") | no |
 | Closed | nowhere | | |
-| Couldn't get the description | "couldn't fetch posting" | company, title, location, link, why it failed (e.g. "HTTP 403") | no |
-| Problems with the program itself (Step 5) | alerts | what went wrong | no |
 
-On the main forum, each thread's name shows the score, and the thread gets tags:
+**Needs a look** is one forum, not two, because I do the same thing in both cases: open the link and see for myself. The program never pings me there. Instead I set that forum's notifications to "All Messages" in Discord. Some of it will be noise: iCIMS jobs always land there, because its CAPTCHA blocks us.
 
-| Tag | When |
-|---|---|
-| **match** | the score is at or above the threshold for its place: 80 in Canada, 83 elsewhere (3.5). Our code decides this, not the LLM |
-| **clearance / citizenship** | the LLM's clearance-or-citizenship flag is set |
-| **no sponsorship** | the LLM's no-sponsorship flag is set |
-| the place, e.g. **toronto**, **us** or **uk** | the LLM's place (3.1), if it gave one |
-| the source, e.g. **simplify** | always |
+**Closed Workday jobs.** Workday shows "The page you are looking for doesn't exist." for a closed job. That page is usually too short to count as a description, so it would land in "needs a look". Step 2 is changed to spot that sentence on Workday pages and call the job closed. We go by the sentence, not just by the site being Workday, so a valid Workday job that fails to load still reaches me.
 
-A Discord forum can be filtered by tag but not by score, which is why the match tag exists: filtering by "match" shows only matches. To combine tags (e.g. only Toronto matches), set the forum's tag matching to "Match All", so a post must have every selected tag. A thread can have at most 5 tags; these are at most 5. A forum can have at most 20 tags in total; these are about 15 (9 places, 3 others, and a few sources).
+Step 5 adds a fourth place, for alerts about the program itself.
 
-Only matches ping me, and never if they're tagged clearance / citizenship.
+### 4.2 The tags
+
+In the jobs forum, each thread's name shows the score, and the thread gets tags. Tags are what I filter the forum by. This is the full list, 14 in all:
+
+| Kind | Tags | When a job gets one |
+|---|---|---|
+| Score | **90+**, **80s**, **70s** | the range the score is in: 90 to 100, 80 to 89, or 70 to 79. Below 70: no score tag |
+| Country | **canada**, **us**, **uk** | from the LLM's place (3.1). Remote counts. None if the place couldn't be worked out |
+| City | **toronto**, **ottawa**, **waterloo**, **montreal**, **vancouver**, **calgary** | the LLM's place is that city. The job gets `canada` too. Anywhere else in Canada gets only `canada` |
+| Can I apply? | **clearance/citizen** | the LLM's clearance-or-citizenship flag is set: the job needs a **US** security clearance, or is only open to US citizens (or a list like citizens and green card holders). A Canadian clearance doesn't count: I can get one. (The name is short because Discord allows 20 characters) |
+| | **no sponsorship** | the LLM's no-sponsorship flag is set: the job says it won't sponsor a visa |
+
+**Combining them.** With the forum's tag matching set to "Match All", a post must have every tag I select. So `canada` + `90+` shows the best Canadian jobs, `canada` + `80s` the next best, and `toronto` + `80s` narrows it to one city. Each job has only one score tag, so seeing the 90s and the 80s of one country takes two looks.
+
+**Why these and no more.** Discord allows 5 tags on a thread. The most a job can get is exactly 5: a score, `canada`, a city, and both of the last two. So two things are left out:
+
+- **No "match" tag.** The score tags say more. "Match" only decides pings now (below).
+- **No tag for the source** (e.g. Simplify). It's written in the post instead.
+
+**Pings.** Only matches ping me: 80 or more in Canada, 83 or more elsewhere (3.5). Our code decides this, not the LLM. So a US job scoring 81 gets `80s` but doesn't ping. The last two tags affect pings differently:
+
+- **clearance/citizen never pings**, whatever the score. I can't apply to these.
+- **no sponsorship still pings** if it's a match. Often the company only means the H-1B visa, and would still hire me on a TN (a US work visa for Canadians). Not always, so the tag tells me to check before applying.
+
+### 4.3 Posting
 
 Discord limits how fast we can post, so posting slows down when it has to. To say *why* a description couldn't be fetched, Step 2 is changed to report the reason, not just "failed".
 
-### 4.2 Mark it sent
+### 4.4 How we talk to Discord: a bot
 
-Once the post succeeds, save in the database that it was sent, when, and how its description was fetched, plus its score and experience level. A sent posting is never handled again, so nothing is posted twice. Postings sent to the "couldn't" channels are marked sent too. Closed ones are marked done so they're not tried again.
+A **bot** is a Discord account that a program uses instead of a person. It has a **token** (its password), and our program sends the token with every request, so Discord knows who's asking. The bot isn't a separate program that has to keep running, and it doesn't decide anything: our code picks the forum, the tags and the pings.
+
+**Why not webhooks?** A webhook is a secret link that posts into one channel. It's simpler, but posting is all it can do, and we also need to create tags and get their IDs. A bot does all of it, so one bot replaces a webhook per forum. The cost: a leaked bot token can do more damage than a leaked webhook. So the bot only gets the permissions it needs, and the token stays in `.env`.
+
+**Tags need a one-time setup.** Discord gives every tag a long number, its ID, and a post has to use the ID, not the name. `jobfinder discord-setup` creates any missing tags in the jobs and test forums, leaves existing ones alone, and writes every tag's name and ID to a file in `data/`. I run it once, then again only if we change the tag list. Normal runs just read the file.
+
+**What I set up by hand:** the three forums, the bot and its permissions, "Match All" in the jobs forum, the bot's token in `.env`, and the forums' IDs and my own user ID (for pings) in `config.yaml`.
+
+### 4.5 Handle each waiting posting, and mark it sent
+
+`jobfinder process` takes each waiting posting through Steps 2–4, one at a time: get the text, score it, post it, mark it sent. Step 5's `jobfinder run` will be `collect`, then `process`.
+
+Once the post succeeds, save in the database that it was sent, when, and how its description was fetched, plus its score and experience level. This is saved after every posting, not at the end of the run. A sent posting is never handled again, so nothing is posted twice. Postings sent to "needs a look" are marked sent too. Closed ones are marked done so they're not tried again.
+
+One rare case is left: if the program dies after posting but before saving, that job gets posted twice. That's better than the other order, which could lose a job.
+
+Until Step 5 counts failures, a posting that fails is logged and left for the next run. A bad API key, a bad bot token or a broken browser stops the run.
+
+### 4.6 Trying it out: `discord-test`
+
+A dev command, `jobfinder discord-test`, scores saved postings and posts them to the test forum. It saves nothing to the database.
+
+- By default it uses the 16 postings from `score-check` (3.5), once each, and prints each score next to my guess. The same postings every time means I can check the scores and the posts together.
+- It can also take other saved texts, such as a closed page or one that isn't the job.
+- Everything goes to the test forum, with a line saying which forum it would really go to. Matches ping me here too, so I can check that pings work.
+
+`process` and `discord-test` are built together, because they share almost all their code. We check `discord-test` first, then `process` on a few real postings.
 
 **Done when:**
 
-- [ ] Test posts show up as forum threads with the right tags.
-- [ ] Filtering the forum by `match` shows only matches, and `match` + `toronto` (with "Match All") shows only Toronto matches.
-- [ ] A posting in several places gets one place tag, by the order in 3.1 (e.g. SF + remote in Canada → `toronto`).
+- [ ] `discord-setup` creates the tags, and running it again changes nothing.
+- [ ] `discord-test` posts show up as threads in the test forum with the right tags, and the scores are close to my guesses.
+- [ ] With "Match All", `canada` + `90+` shows only Canadian jobs scoring 90 or more, and `canada` + `80s` only those scoring 80 to 89.
+- [ ] A posting in several places is tagged for one place, by the order in 3.1 (e.g. SF + remote in Canada → `canada` and `toronto`).
 - [ ] Matches ping you and everything else doesn't.
-- [ ] A high-scoring posting flagged clearance / citizenship posts but doesn't ping.
-- [ ] Re-running doesn't post duplicates.
-- [ ] A `not_a_job_page` posting goes to the "couldn't read posting" channel, an iCIMS posting to "couldn't fetch posting", a `closed` one nowhere, and none of them to the main forum.
+- [ ] A high-scoring posting flagged clearance/citizen posts but doesn't ping, and one flagged only no sponsorship does ping.
+- [ ] A job that needs a Canadian clearance isn't tagged clearance/citizen.
+- [ ] `process` posts real postings to the jobs forum, and re-running it doesn't post duplicates.
+- [ ] A `not_a_job_page` posting and an iCIMS posting go to "needs a look", a closed one (including a closed Workday page) goes nowhere, and none of them go to the jobs forum.
 
 ## Step 5: Run on its own
 
-`jobfinder run` does one full pass: every scraper (Step 1), then every waiting posting through Steps 2–4.
+`jobfinder run` does one full pass: `collect` (every scraper, Step 1), then `process` (every waiting posting through Steps 2–4).
 
 ### 5.1 The schedule
 
@@ -506,13 +558,13 @@ If a posting fails partway, the run logs it, sorts the failure into one of these
 |---|---|---|
 | The posting itself is broken | its page crashes our code; the LLM gives a bad answer twice; Discord or the LLM rejects the request as invalid (`400`) | count a failed attempt. At 3 attempts, send one alert and skip it from then on |
 | A service is down | Discord, the LLM or the posting's site is unreachable, broken on its side (`5xx`), or says "slow down" (`429`) | don't count it; the next run tries again |
-| Our setup is broken | a bad API key or webhook (`401`/`403`); the browser can't start | don't count it (or every posting would use up its attempts within an hour). Send one alert, not one per run. For the browser, stop the run |
+| Our setup is broken | a bad API key or bot token (`401`/`403`); the browser can't start | don't count it (or every posting would use up its attempts within an hour). Stop the run, and send one alert, not one per run |
 
 These aren't failures, since they end with the posting marked sent or done: no description (Step 2), not really the job or the job closed (Step 3).
 
 To retry a skipped posting after looking at it, set its attempt count back to 0 (the command will be in `docs/runbook.md`). A skipped posting also stops mattering once it's more than 7 days old.
 
-**To decide in this step: a site that stays "down".** "Down for now" means "try again next run", but some sites always answer bots that way. Left alone, such a posting would be fetched every 15 minutes for 7 days (about 670 requests to that site, which isn't polite) and never reach Discord. Suggested: after about 3 hours of "down", give up and send it to "couldn't fetch posting" with the reason.
+**To decide in this step: a site that stays "down".** "Down for now" means "try again next run", but some sites always answer bots that way. Left alone, such a posting would be fetched every 15 minutes for 7 days (about 670 requests to that site, which isn't polite) and never reach Discord. Suggested: after about 3 hours of "down", give up and send it to "needs a look" with the reason.
 
 ### 5.3 Health checks
 
@@ -553,7 +605,7 @@ Every reply from a website starts with a number saying how it went. The ones thi
 | 206 Partial Content | here's the piece of the file you asked for |
 | 304 Not Modified | unchanged since the ETag you sent, so nothing sent |
 | 400 Bad Request | the request itself is invalid (e.g. a Discord thread name too long, an LLM prompt too long) |
-| 401 / 403 | not allowed: bad API key or webhook, or a site blocking us |
+| 401 / 403 | not allowed: bad API key or bot token, or a site blocking us |
 | 404 / 410 | no page at that address / the page is gone for good |
 | 429 Too Many Requests | slow down |
 | 501 Not Implemented | the server can't do that kind of request |

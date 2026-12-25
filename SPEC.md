@@ -3,7 +3,7 @@ A record of how each step in `PLAN.md` was built: the files, the functions, the 
 Each built step has:
 
 - **Files:** the files it adds or changes.
-- **What gets built:** each function, what it does, and its kind. **Pipeline** means `run()` uses it. **Real command** means a command that changes things (saves to the DB, posts to Discord). **Dev command** means a command you run by hand to try a stage; it never changes anything. **Test** means it's in `tests/` and runs with `uv run pytest`.
+- **What gets built:** each function, what it does, and its kind. **Pipeline** means `run()` uses it. **Real command** means a command that changes things (saves to the DB, posts to Discord). **Dev command** means a command you run by hand to try a stage; it never changes anything (except `discord-test`, which posts to the test forum). **Test** means it's in `tests/` and runs with `uv run pytest`.
 - **How it runs:** the order things are called in.
 - **Settings:** the numbers and lists at the top of each file, and why we chose them.
 - **Details:** the fiddly parts, gotchas, and measurements.
@@ -416,17 +416,26 @@ SpaceX moves the most because the job is both full stack (tier 3) and CI/CD (tie
 
 **Notes for when we get there:**
 
-- `score.is_match(answer, settings.thresholds)` already decides the match tag. The ping also needs `clearance_or_citizenship` to be false.
-- One place tag per thread, straight from the LLM's `place`: the city, or `canada other` for a Canadian place without its own tag. No general `canada` tag on top (decided Dec 23, 2026): it could make 6 tags on one thread, and the limit is 5.
-- A forum thread can have at most 5 tags, and a forum at most 20. The tags must be created in the channel first, one per place in `PLAN.md` 3.1.
+- `score.is_match(answer, settings.thresholds)` decides the ping (there's no match tag). The ping also needs `clearance_or_citizenship` to be false. `no_sponsorship` doesn't affect it.
+- `prompt.md`: add to the `clearance_or_citizenship` flag that a Canadian clearance (Reliability, Secret, Top Secret) doesn't count. Then rerun `score-check`, because `data/preferences.md` changed too (Canadian clearance is fine).
+- Tags (`PLAN.md` 4.2): score tags from `answer.score` (90–100 → `90+`, 80–89 → `80s`, 70–79 → `70s`, below → none). Country and city from `answer.place`: a city → `canada` + the city, `canada other` → `canada`, `us` / `uk` → as they are, `null` → none. Each flag → its own tag. That makes 5 at most; a test should check every combination. (Replaces the Dec 23, 2026 decision against a general `canada` tag: dropping the match and source tags made room.)
+- A forum thread can have at most 5 tags, and a forum at most 20. `discord-setup` creates the 14 in `PLAN.md` 4.2.
 - Set the forum's tag matching to "Match All" so filtering by two tags shows posts with both.
-- Forum posts use `thread_name` (e.g. "Company – Title (score)") and `applied_tags`.
+- Bot only, no webhooks (`PLAN.md` 4.4). Every request needs the headers `Authorization: Bot <token>` and `User-Agent: DiscordBot (<url>, <version>)`; without a valid User-Agent, Discord may block it.
+- One post = `POST /channels/{forum_id}/threads` with `name`, `applied_tags` (IDs) and `message` (`content`, `allowed_mentions`). `name` can be 100 characters at most, so cut it: our longest company + title is 136. `content` can be 2,000 at most.
+- `discord-setup` (in `__main__.py`, with `--dry-run`): read the forum's `available_tags`, then `PATCH /channels/{forum_id}` with the existing tags (IDs included) plus the missing ones. The docs don't say whether the list we send replaces the old one, so always send all of them, and try it on the test forum first. Tag names: 20 characters at most.
+- The same tag has a different ID in each forum, so `data/discord_tags.json` is keyed by forum, then tag name.
+- Bot permissions: view the forums, send messages, and Manage Channels (needed to create tags).
+- Settings: `DISCORD_BOT_TOKEN` in `.env`; the three forum IDs and my user ID in `config.yaml`. Only `discord-setup`, `process` and `discord-test` require them, so `score-test` and `score-check` still work without Discord.
+- `process` (real command, in `__main__.py`): `--limit N` and `--dry-run`. A dry run still fetches and calls the LLM, but prints each post instead of sending it, and saves nothing.
+- `discord-test` (dev command): reads `data/score-check/` through `_read_check_items()` by default, or files in `score-test`'s format. Also has `--dry-run`. Useful extra files: `data/score-test/gruve-outer-page.txt` (not a job page) and `omnicom-closed-workday.txt` (closed).
+- `db.py`: `mark_sent()` and `mark_closed()`, each committed straight after its posting.
 - Pings use `<@USER_ID>` with `allowed_mentions`, so only that user can be pinged.
-- Rate limits: stay under 5 posts per 2 seconds, and wait the `retry_after` Discord sends with a `429`.
+- Rate limits: Discord says not to hard-code them. Read the `X-RateLimit-Remaining` and `X-RateLimit-Reset-After` headers, and wait the `retry_after` it sends with a `429`.
 - `closed` postings are marked done with `attempts = 3`, `last_error = closed`.
-- `get_posting_text.fetch()` today returns only `(text, fetch_method)`; the reason a fetch failed (e.g. "plain download: HTTP 405; browser: 171 chars") is only logged. It has to return the reason too, for the "couldn't fetch posting" message.
+- `get_posting_text.fetch()` today returns only `(text, fetch_method)`; the reason a fetch failed (e.g. "plain download: HTTP 405; browser: 171 chars") is only logged. It has to return the reason too, for the "needs a look" post. `score-test` calls it too, so it changes with it.
 - A CAPTCHA isn't detected as such: it shows up as too little text.
-- Most closed Workday postings never reach the LLM: their "page doesn't exist" page is too short, so Step 2 ends them as `failed`, and they'd go to "couldn't fetch posting", not nowhere (3a Details). Decide whether that's fine or whether `get_posting_text` should spot that page.
+- Closed Workday postings: most never reach the LLM, because their page is too short, so Step 2 ends them as `failed` (3a Details). `get_posting_text` should look for "The page you are looking for doesn't exist." on `myworkdayjobs` pages and report them as closed.
 
 ## Step 5: Run on its own
 
@@ -436,7 +445,7 @@ SpaceX moves the most because the job is both full stack (tier 3) and CI/CD (tie
 - A lock file so two runs never overlap.
 - Logs go to `data/logs/`, with rotation (old log files are deleted automatically).
 - Never alert on a `304`: that's half of all runs.
-- Sites that stay "down" (suggested): a `down_count` column counting consecutive "down" runs per posting; after about 12 (3 hours), give up and send it to "couldn't fetch posting" with the reason, e.g. "site down for 3 hours (HTTP 503)".
+- Sites that stay "down" (suggested): a `down_count` column counting consecutive "down" runs per posting; after about 12 (3 hours), give up and send it to "needs a look" with the reason, e.g. "site down for 3 hours (HTTP 503)".
 
 ## Step 6: Add more sources
 
