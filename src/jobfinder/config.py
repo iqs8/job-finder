@@ -1,13 +1,13 @@
-"""Loads my settings (config.yaml) and secrets (.env) into one Settings, once per run.
+"""Loads my settings (config.yaml) and secrets (.env), once per run.
 
 Where things live:
 
 - config.yaml (gitignored; config.example.yaml is the committed template): where my
   resume and preferences are, the model, how hard it thinks (effort), the two
-  match thresholds and the model's prices.
+  match thresholds, the model's prices, the Discord forums and my Discord user ID.
 - data/resume.md and data/preferences.md: plain markdown I edit directly. config.yaml
   only holds their paths, so editing them never touches the settings file.
-- .env (gitignored): the API key. Secrets never go in config.yaml.
+- .env (gitignored): the API key and the Discord bot's token. Secrets never go in config.yaml.
 
 Design choices:
 
@@ -17,6 +17,8 @@ Design choices:
 - load() reads and checks everything up front. Anything missing (the file, a key, the
   resume, the API key) raises ConfigError with a message saying what to fix, so a run
   stops at the start instead of failing partway through.
+- Discord's settings are separate (DiscordSettings, load_discord()), so score-test and
+  score-check work without Discord set up. Only commands that talk to Discord load them.
 - Tests build their own Settings (a made-up resume, no prices) and pass it to scoring,
   without a real config.yaml.
 """
@@ -72,6 +74,18 @@ class Settings:
     api_key: str = field(repr=False)  # repr=False: printing Settings never shows the key
 
 
+@dataclass(frozen=True)
+class DiscordSettings:
+    """What we need to post to Discord. The IDs are text, not numbers: Discord's API
+    sends and expects them as text."""
+
+    jobs_forum: str
+    needs_a_look_forum: str
+    test_forum: str  # discord-test posts here, real runs never do
+    user_id: str  # me, for pings
+    token: str = field(repr=False)  # the bot's password; repr=False as for api_key
+
+
 def _read_text(config: dict, key: str) -> str:
     """Read the file a config.yaml key points to, e.g. resume: data/resume.md."""
     path = Path(str(config[key]))
@@ -108,9 +122,8 @@ def _thresholds(raw: object) -> Thresholds:
     return Thresholds(canada=raw["canada"], other=raw["other"])
 
 
-def load(config_path: Path = CONFIG_PATH, env_path: Path = ENV_PATH) -> Settings:
-    """Read config.yaml, the resume, the preferences and .env, check them, and return
-    a Settings. Raises ConfigError saying what to fix if anything is missing."""
+def _read_config(config_path: Path) -> dict:
+    """config.yaml as a dict, not checked any further."""
     if not config_path.is_file():
         raise ConfigError(
             f"{config_path} not found. Copy config.example.yaml to {config_path} and fill it in."
@@ -118,6 +131,24 @@ def load(config_path: Path = CONFIG_PATH, env_path: Path = ENV_PATH) -> Settings
     config = yaml.safe_load(config_path.read_text()) or {}
     if not isinstance(config, dict):
         raise ConfigError(f"{config_path} should be a list of `key: value` settings.")
+    return config
+
+
+def _secret(name: str, what: str, env_path: Path) -> str:
+    """A secret from .env. `what` says what it is, for the error message."""
+    # load_dotenv puts .env's values into the environment, without replacing any
+    # already set there. A missing .env is fine if the secret is set some other way.
+    load_dotenv(env_path)
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise ConfigError(f"{name} isn't set. Copy .env.example to {env_path} and put {what} in it.")
+    return value
+
+
+def load(config_path: Path = CONFIG_PATH, env_path: Path = ENV_PATH) -> Settings:
+    """Read config.yaml, the resume, the preferences and .env, check them, and return
+    a Settings. Raises ConfigError saying what to fix if anything is missing."""
+    config = _read_config(config_path)
 
     missing = [k for k in ("resume", "preferences", "model", "effort", "thresholds") if config.get(k) in (None, "")]
     if missing:
@@ -129,14 +160,7 @@ def load(config_path: Path = CONFIG_PATH, env_path: Path = ENV_PATH) -> Settings
     if effort not in EFFORTS:
         raise ConfigError(f"effort must be one of {', '.join(EFFORTS)}, not {effort!r}.")
 
-    # load_dotenv puts .env's values into the environment, without replacing any
-    # already set there. A missing .env is fine if the key is set some other way.
-    load_dotenv(env_path)
-    api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    if not api_key:
-        raise ConfigError(
-            f"ANTHROPIC_API_KEY isn't set. Copy .env.example to {env_path} and put your API key in it."
-        )
+    api_key = _secret("ANTHROPIC_API_KEY", "your API key", env_path)
 
     return Settings(
         resume=_read_text(config, "resume"),
@@ -147,3 +171,21 @@ def load(config_path: Path = CONFIG_PATH, env_path: Path = ENV_PATH) -> Settings
         prices=_prices(config.get("prices")),
         api_key=api_key,
     )
+
+
+def load_discord(config_path: Path = CONFIG_PATH, env_path: Path = ENV_PATH) -> DiscordSettings:
+    """Read the discord section of config.yaml and the bot's token from .env, check
+    them, and return a DiscordSettings. Raises ConfigError saying what to fix."""
+    raw = _read_config(config_path).get("discord")
+    names = ("jobs_forum", "needs_a_look_forum", "test_forum", "user_id")
+    if not isinstance(raw, dict):
+        raise ConfigError(f"discord must have {', '.join(names)} under it. See config.example.yaml.")
+    ids = {name: str(raw.get(name) or "").strip() for name in names}
+    for name, value in ids.items():
+        # isascii too, because isdigit alone also accepts digits from other alphabets.
+        if not (value.isascii() and value.isdigit()):
+            raise ConfigError(f"discord: {name} must be a Discord ID (a long number), not {value!r}. See config.example.yaml.")
+    # The same forum twice would put test posts in the real one.
+    if len({ids[name] for name in names[:3]}) < 3:
+        raise ConfigError("discord: jobs_forum, needs_a_look_forum and test_forum must be three different forums.")
+    return DiscordSettings(**ids, token=_secret("DISCORD_BOT_TOKEN", "your bot's token", env_path))

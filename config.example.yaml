@@ -1,6 +1,6 @@
 # Settings template. Copy to config.yaml and fill in. config.yaml is gitignored
 # because it points to your resume and holds your own choices.
-# Secrets (the API key) go in .env, never here.
+# Secrets (the API key, the Discord bot token) go in .env, never here.
 
 # Your resume and what you're looking for, as markdown files. Only the paths are
 # here, so you can edit the files without touching this one.
@@ -14,7 +14,8 @@ model: claude-haiku-5-5
 # more output tokens. medium is Haiku 5.5's default; 3b can try low.
 effort: medium
 
-# A score at or above these is a match: it gets the match tag and pings you (Step 4).
+# A score at or above these is a match: it pings you (Step 4), unless the job needs a
+# US clearance or citizenship.
 # Two, so the score only says how good the job is, and a job outside Canada has to be
 # better to ping. Chosen in Step 3b from 16 postings scored 3 times each: 80 is the
 # bottom of the "strong fit" band; 83 leaves room under the 84-85 that good US jobs got.
@@ -31,3 +32,12 @@ prices:
   output:
   cache_write:
   cache_read:
+
+# Where jobs are posted (Step 4). To get an ID: in Discord, turn on User Settings →
+# Advanced → Developer Mode, then right-click the forum (or your own name) and choose
+# Copy ID. The bot's token goes in .env, not here.
+discord:
+  jobs_forum:          # every scored job
+  needs_a_look_forum:  # jobs we couldn't score properly
+  test_forum:          # what discord-test posts
+  user_id:             # you, so matches can ping you

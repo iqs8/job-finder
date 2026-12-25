@@ -68,7 +68,7 @@ fetch()
 
 - The Range header is `Range: bytes=<size-300000>-<size-1>`. A suffix range (`bytes=-300000`) gets `501`. gzip doesn't apply to range requests.
 - `parse_chunk()` works on the raw bytes, before decoding to text, so a multi-byte character cut in half at the start is thrown away with the rest. The separator it looks for is `},` then `{`, with any spaces or line breaks between (the real file is pretty-printed).
-- `date_posted`: Simplify gives a Unix timestamp, converted to a UTC `datetime`. Sources that only give a day use midnight UTC.
+- `date_posted`: Simplify gives a Unix timestamp, converted to a UTC `datetime`. Sources that only give a day use midnight UTC. It's usually the company's posting date, sometimes later, likely when Simplify added the job (spot-checked against 24 job pages on Dec 24, 2026: 21 within a day). `date_updated` isn't a "date added": it changes with every edit.
 - `location`: Simplify's `locations` list joined with `; `.
 - Why a `Posting` (`PLAN.md` 1.4): the same job in its three forms.
 
@@ -174,7 +174,7 @@ Builds `PLAN.md` Step 2, including picking the waiting postings.
 
 | File | Function | Kind | What it does |
 |---|---|---|---|
-| `get_posting_text.py` | `fetch(posting)` | pipeline | **what `run()` calls.** Returns `(text, fetch_method)`. Raises `SiteUnavailable` (try again next run) or `BrowserUnavailable` (stop the run) |
+| `get_posting_text.py` | `fetch(posting)` | pipeline | **what `process` calls.** Returns a `Fetched`: the text, the method, and why it failed (Step 4). Raises `SiteUnavailable` (try again next run) or `BrowserUnavailable` (stop the run) |
 | `get_posting_text.py` | `fetch_url(url)` | pipeline | does the work for one link and returns a `PageResult` with every detail (used by `fetch()` and `fetch-test`) |
 | `get_posting_text.py` | `close()` | pipeline | shuts the browser down at the end of a run |
 | `get_posting_text.py` | `posting_page_url()` | pipeline | application-form link → the posting's own page (Lever, Ashby, Workable) |
@@ -203,6 +203,7 @@ fetch(posting)
      ├─ _fetch_rendered()      only if not enough text and not a 404/410
      │                          browser error + browser gone → BrowserUnavailable
      ├─ read_description()     on the rendered page; an embedded job-site window wins if it's enough
+     ├─ _says_closed()         Workday's "page doesn't exist" sentence → closed (Step 4)
      └─ not enough text:       5xx, 429, timeout, dropped connection or DNS blip on the last thing tried
                                → retry_later (fetch() raises SiteUnavailable); else → failed
 ```
@@ -414,28 +415,89 @@ SpaceX moves the most because the job is both full stack (tier 3) and CI/CD (tie
 
 ## Step 4: Post to Discord
 
-**Notes for when we get there:**
+**Files:** `discord.py`, `__main__.py` (`process`, `discord-setup`), `dev_commands.py` (`discord-test`), `config.py`, `db.py`, `get_posting_text.py`, `score.py`, `prompt.md`, `config.example.yaml`, `.env.example`, `tests/test_discord.py`, `tests/test_get_posting_text.py`.
 
-- `score.is_match(answer, settings.thresholds)` decides the ping (there's no match tag). The ping also needs `clearance_or_citizenship` to be false. `no_sponsorship` doesn't affect it.
-- `prompt.md`: add to the `clearance_or_citizenship` flag that a Canadian clearance (Reliability, Secret, Top Secret) doesn't count. Then rerun `score-check`, because `data/preferences.md` changed too (Canadian clearance is fine).
-- Tags (`PLAN.md` 4.2): score tags from `answer.score` (90–100 → `90+`, 80–89 → `80s`, 70–79 → `70s`, below → none). Country and city from `answer.place`: a city → `canada` + the city, `canada other` → `canada`, `us` / `uk` → as they are, `null` → none. Each flag → its own tag. That makes 5 at most; a test should check every combination. (Replaces the Dec 23, 2026 decision against a general `canada` tag: dropping the match and source tags made room.)
-- A forum thread can have at most 5 tags, and a forum at most 20. `discord-setup` creates the 14 in `PLAN.md` 4.2.
-- Set the forum's tag matching to "Match All" so filtering by two tags shows posts with both.
-- Bot only, no webhooks (`PLAN.md` 4.4). Every request needs the headers `Authorization: Bot <token>` and `User-Agent: DiscordBot (<url>, <version>)`; without a valid User-Agent, Discord may block it.
-- One post = `POST /channels/{forum_id}/threads` with `name`, `applied_tags` (IDs) and `message` (`content`, `allowed_mentions`). `name` can be 100 characters at most, so cut it: our longest company + title is 136. `content` can be 2,000 at most.
-- `discord-setup` (in `__main__.py`, with `--dry-run`): read the forum's `available_tags`, then `PATCH /channels/{forum_id}` with the existing tags (IDs included) plus the missing ones. The docs don't say whether the list we send replaces the old one, so always send all of them, and try it on the test forum first. Tag names: 20 characters at most.
-- The same tag has a different ID in each forum, so `data/discord_tags.json` is keyed by forum, then tag name.
-- Bot permissions: view the forums, send messages, and Manage Channels (needed to create tags).
-- Settings: `DISCORD_BOT_TOKEN` in `.env`; the three forum IDs and my user ID in `config.yaml`. Only `discord-setup`, `process` and `discord-test` require them, so `score-test` and `score-check` still work without Discord.
-- `process` (real command, in `__main__.py`): `--limit N` and `--dry-run`. A dry run still fetches and calls the LLM, but prints each post instead of sending it, and saves nothing.
-- `discord-test` (dev command): reads `data/score-check/` through `_read_check_items()` by default, or files in `score-test`'s format. Also has `--dry-run`. Useful extra files: `data/score-test/gruve-outer-page.txt` (not a job page) and `omnicom-closed-workday.txt` (closed).
-- `db.py`: `mark_sent()` and `mark_closed()`, each committed straight after its posting.
-- Pings use `<@USER_ID>` with `allowed_mentions`, so only that user can be pinged.
-- Rate limits: Discord says not to hard-code them. Read the `X-RateLimit-Remaining` and `X-RateLimit-Reset-After` headers, and wait the `retry_after` it sends with a `429`.
-- `closed` postings are marked done with `attempts = 3`, `last_error = closed`.
-- `get_posting_text.fetch()` today returns only `(text, fetch_method)`; the reason a fetch failed (e.g. "plain download: HTTP 405; browser: 171 chars") is only logged. It has to return the reason too, for the "needs a look" post. `score-test` calls it too, so it changes with it.
-- A CAPTCHA isn't detected as such: it shows up as too little text.
-- Closed Workday postings: most never reach the LLM, because their page is too short, so Step 2 ends them as `failed` (3a Details). `get_posting_text` should look for "The page you are looking for doesn't exist." on `myworkdayjobs` pages and report them as closed.
+Builds `PLAN.md` Step 4. Tried on the real Discord on Dec 24, 2026 (see Measured).
+
+**What gets built:**
+
+| File | Function | Kind | What it does |
+|---|---|---|---|
+| `__main__.py` | `process(dry_run, limit)` | real command | `jobfinder process [--limit N] [--dry-run]`. Takes each waiting posting through Steps 2–4 |
+| `__main__.py` | `_process_one()` | pipeline | one posting: fetch, score, post, mark |
+| `__main__.py` | `discord_setup(dry_run)` | real command | `jobfinder discord-setup [--dry-run]`. Creates the tags in the test forum, then the jobs forum |
+| `dev_commands.py` | `discord_test(files, dry_run, previews)` | dev command | `jobfinder discord-test [FILE...] [--dry-run] [--previews]`. Scores saved texts once and posts them to the test forum |
+| `discord.py` | `scored_post()`, `failed_post()` | pipeline | decide what to post: return a `Post`, or `None` for a closed job. No internet |
+| `discord.py` | `tags_for()` | pipeline | an answer → its tag names |
+| `discord.py` | `send()` | pipeline | creates one thread, and if `post.ping` is set (a match, or any "needs a look" post), the second message that pings me |
+| `discord.py` | `set_up_tags()`, `load_tag_ids()` | real command / pipeline | create missing tags and save the IDs; read them back, checking all 14 are there |
+| `discord.py` | `describe()` | pipeline | a post as text, for `--dry-run` |
+| `discord.py` | `BadPost`, `DiscordUnavailable`, `DiscordSetupBroken` | pipeline | the three kinds of failure |
+| `config.py` | `DiscordSettings`, `load_discord()` | pipeline | the three forum IDs, my user ID and the token |
+| `db.py` | `mark_sent()`, `mark_closed()` | pipeline | each commits straight away |
+| `score.py` | `should_ping()` | pipeline | a match without the clearance-or-citizenship flag |
+| `get_posting_text.py` | `Fetched` | pipeline | what `fetch()` now returns: text, method, and why it failed |
+
+**How it runs:**
+
+```
+process(dry_run, limit)
+ ├─ config.load(), config.load_discord(), discord.load_tag_ids()    anything missing: stop here
+ ├─ db.to_process()[:limit]
+ └─ per posting: _process_one()
+     ├─ get_posting_text.fetch()     closed → no post; failed → discord.failed_post()
+     ├─ score.score()                only if there's a description
+     ├─ discord.scored_post()        closed → no post
+     ├─ discord.send()
+     └─ db.mark_sent() or db.mark_closed()
+     SiteUnavailable / BadAnswer / BadPost: log it, go on to the next posting
+     ApiUnavailable / DiscordUnavailable / SetupBroken / DiscordSetupBroken / BrowserUnavailable: stop
+```
+
+**Settings:**
+
+- `config.yaml`: `discord:` with `jobs_forum`, `needs_a_look_forum`, `test_forum`, `user_id`. The three forums must be different, so test posts can't land in a real one. `.env`: `DISCORD_BOT_TOKEN`. Only commands that talk to Discord load these; dry runs of `process` and `discord-test` don't.
+- `data/discord_tags.json`: forum ID → tag name → tag ID. The same tag has a different ID in each forum.
+- `discord.py`:
+  - `ALL_TAGS`: the 14 tags in `PLAN.md` 4.2.
+  - `MAX_NAME_CHARS = 100`, `MAX_CONTENT_CHARS = 2000`: Discord's limits. The longest company + title in the DB was 139 characters.
+  - `MAX_REASON_CHARS = 700`, `MAX_LOCATION_CHARS = 200`, `EXCERPT_CHARS = 300`: keep the parts that can get long short enough that the link always fits.
+  - `SHOW_PREVIEWS = False`: real posts hide the preview box. Change it here after comparing both.
+  - `ARCHIVE_AFTER_MINUTES = 10_080`: 7 days, the longest Discord allows. Discord limits how many active threads a server can have, but its docs don't say the number.
+  - `TIMEOUT_SECONDS = 30`, `MAX_TRIES = 5`, `MAX_WAIT_SECONDS = 60`: how long to wait for an answer, how many "slow down" replies to accept, and the longest wait before leaving it for the next run.
+- `get_posting_text.py`: `CLOSED_SENTENCES`: Workday's "The page you are looking for doesn't exist."
+
+**Details:**
+
+- **The request:** `POST /channels/{forum_id}/threads` with `name`, `auto_archive_duration`, `applied_tags` (IDs) and `message` (`content`, `allowed_mentions`, `flags`). `allowed_mentions` has `parse: []`, so text from a job page can't ping anyone. `flags: 4` hides the preview box.
+- **The ping** is a second request, `POST /channels/{thread_id}/messages`, with only my user ID in `allowed_mentions`. Tried Dec 24, 2026: a tag in the first message doesn't add me to the thread and gave no red number, in any forum. In `job-alerts`, the 8 of 944 active posts I'd been added to were exactly the 8 with a second message. If only the ping fails, `send()` logs it and returns normally, so the posting is still marked sent and isn't posted twice.
+- **The kinds of failure:**
+
+  | Kind | From |
+  |---|---|
+  | `BadPost` | `400` or another `4xx` not below |
+  | `DiscordUnavailable` | `5xx`, a timeout or connection error, a wait over 60 s, 5 "slow down" replies in a row, error code `160006` (too many active threads) |
+  | `DiscordSetupBroken` | `401` bad token, `403` missing permission, `404` wrong forum ID; a tag ID we don't have; a channel that isn't a forum |
+
+- **Rate limits** aren't hard-coded, as Discord asks. When a reply says 0 requests are left, the next request of that kind waits as long as it says (`X-RateLimit-Reset-After`). A `429` waits its `retry_after`, then tries again.
+- **A timed-out post isn't sent again in the same run**, because Discord may have received it. The posting stays unsent, so the next run posts it again: a rare double post.
+- **Creating tags:** Discord's docs don't say whether the list we send replaces the old one. `set_up_tags()` sends the existing tags with their IDs plus the missing ones, which is safe either way.
+- **Permissions:** the bot's role needs View Channels, Send Messages, Send Messages in Threads (for the ping) and Read Message History (turned on together with it; not tried without). Manage Channels is only needed by `discord-setup`. As an invite link number, all five are `permissions=274877975568`.
+- **The date** in each post ("Posted") is `date_posted` from the DB, the day only. `collect` copied it there from Simplify's entry (1a Details). We don't store when we first found a job; the time on the Discord post is close to that once Step 5 runs every 15 minutes.
+- **No need to work through every waiting job by hand.** `process --limit N` does a batch, oldest first, and the rest stay waiting. Any not reached within 7 days of being posted drop out of the window and are never posted, which is fine. On Dec 24, 2026, 114 were left waiting on purpose. At about 20 seconds each that's roughly 40 minutes, so clear them or let them expire before turning on Step 5, or its first run will be long and ping a lot.
+- **Closed jobs** get `attempts = 3` and `last_error = 'closed'`, so `to_process()` skips them.
+- **Saved score:** `NULL` when the text wasn't a real job description, because the LLM's 0 there isn't a judgment of the job.
+- **Closed Workday pages** are checked before the length limits, so a long cookie notice (Omnicom) doesn't hide the sentence. A CAPTCHA isn't detected as such: it shows up as too little text.
+- **`discord-test` files** from `data/score-check/` keep their company, title and guess. Others are looked up in the DB by link, or shown as "unknown".
+
+**Measured (Dec 24, 2026):**
+
+- `score-check` after the Canadian clearance line in `prompt.md`: the same 10 of 16 postings would ping as on Dec 23. $0.025.
+- The Scotiabank text with an added line asking for a Canadian Secret clearance: not flagged. Amazon Leo (US citizens and similar only): still flagged.
+- The live Omnicom page: `closed`.
+- `process --dry-run --limit 4`: 3 to jobs, 1 to "needs a look" (SharkNinja: its link now shows the company's list of openings, which likely means the job is closed).
+- Real runs, `process --limit 5` then `--limit 20`: 20 posts in jobs, 4 in "needs a look", no duplicates, 1 left for the next run (its site timed out). The 20 took about 6.5 minutes, mostly waiting for pages in the browser. 4 were matches, and exactly those 4 got the second message ("needs a look" posts didn't ping yet; that was added afterwards).
+- Not seen in a real run yet: an iCIMS posting, and a closed one.
 
 ## Step 5: Run on its own
 

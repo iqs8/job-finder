@@ -19,7 +19,7 @@ If page_kind isn't `ok`, still fill in the other fields as best you can from the
 
 ## The two flags
 
-- `clearance_or_citizenship`: true if the job needs a US security clearance (or the ability to get one), or is only open to US citizens, or to a list such as US citizens, green card holders, refugees and asylees (often called "US persons" or an export control rule). "Authorized to work in the US" alone doesn't count.
+- `clearance_or_citizenship`: true if the job needs a US security clearance (or the ability to get one), or is only open to US citizens, or to a list such as US citizens, green card holders, refugees and asylees (often called "US persons" or an export control rule). "Authorized to work in the US" alone doesn't count. Neither does a Canadian security clearance (Reliability, Secret or Top Secret): I can get one.
 - `no_sponsorship`: true if the job says it won't sponsor a visa, or that you must be able to work there without sponsorship now and in the future.
 
 Set each flag only from what the text says. Don't guess from the company or the field. Don't lower the score for either flag: they're shown separately.

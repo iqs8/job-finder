@@ -12,12 +12,14 @@ A toolbox: there's no single main function. Other files call these at different 
   oldest first. The reasons for these rules are in PLAN.md ("How a run works" for the 7 days,
   Step 5 for the failures).
 - find_by_url(): one posting by its link (score-test uses it to name a saved text)
-- not written yet: mark_sent() (Step 4) and recording failures (Step 5)
+- mark_sent() / mark_closed(): called by `process` as soon as a posting is dealt with,
+  so it's never handled again
+- not written yet: recording failures (Step 5)
 
 One connection per command, kept in this file, so other code calls these functions
 without passing a connection around and run() can stay `db.save_new(fetch())`.
 
-Nothing is written to the file until save_new() commits. set_etag() doesn't commit on
+Nothing is written to the file until save_new(), mark_sent() or mark_closed() commits. set_etag() doesn't commit on
 its own, so a scraper's ETag is saved in the same commit as its postings: a crash
 in between saves neither, and the next run simply downloads again.
 """
@@ -52,12 +54,12 @@ CREATE TABLE IF NOT EXISTS postings (
     date_posted        TEXT,                  -- UTC, 'YYYY-MM-DD HH:MM'
     -- Steps 2-4: saved when the posting is sent to Discord
     fetch_method       TEXT,                  -- plain, playwright or failed
-    score              INTEGER,               -- 0-100
+    score              INTEGER,               -- 0-100; NULL if the text wasn't a real job description
     experience_level   TEXT,                  -- intern, new_grad or experienced
     sent_to_discord_at TEXT,                  -- UTC, 'YYYY-MM-DD HH:MM'; NULL = not sent yet
     -- Step 5: failures caused by the posting itself (not a service being down)
     attempts           INTEGER NOT NULL DEFAULT 0,  -- at 3 the posting is skipped
-    last_error         TEXT                   -- stage and what went wrong
+    last_error         TEXT                   -- stage and what went wrong, or 'closed'
 );
 
 -- The last ETag (fingerprint of the whole file) for each file a scraper downloads.
@@ -204,6 +206,37 @@ def find_by_url(normalized_url: str) -> Posting | None:
         (normalized_url,),
     ).fetchone()
     return _to_posting(row) if row else None
+
+
+def _update_one(sql: str, values: tuple, posting: Posting) -> None:
+    """Run an UPDATE that must change exactly this posting's row, and commit it."""
+    if _db().execute(sql, values).rowcount != 1:
+        raise RuntimeError(f"posting isn't in the DB: {posting.normalized_url}")
+    _commit()
+
+
+def mark_sent(posting: Posting, fetch_method: str, score: int | None = None, experience_level: str | None = None) -> None:
+    """Record that a posting is on Discord (jobs or "needs a look"), so it's never posted
+    again. Commits straight away: if the program dies later in the run, this is kept."""
+    _update_one(
+        """
+        UPDATE postings SET sent_to_discord_at = ?, fetch_method = ?, score = ?, experience_level = ?
+        WHERE normalized_url = ?
+        """,
+        (_date_text(datetime.now(UTC)), fetch_method, score, experience_level, posting.normalized_url),
+        posting,
+    )
+
+
+def mark_closed(posting: Posting) -> None:
+    """Record that the job is closed: it's posted nowhere and never tried again. Setting
+    attempts to the maximum is what makes to_process() skip it; last_error says it was
+    closed, not broken. Commits straight away, like mark_sent()."""
+    _update_one(
+        "UPDATE postings SET attempts = ?, last_error = 'closed' WHERE normalized_url = ?",
+        (MAX_ATTEMPTS, posting.normalized_url),
+        posting,
+    )
 
 
 def has_source(source: str) -> bool:

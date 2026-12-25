@@ -140,8 +140,14 @@ def threshold_for(place: Place | None, thresholds: Thresholds) -> int:
 def is_match(answer: Answer, thresholds: Thresholds) -> bool:
     """Whether a posting is a match: a real job description that scores high enough for
     its place. Our code decides this, not the LLM, which never sees the thresholds.
-    (A match that needs clearance or citizenship still doesn't ping: PLAN.md 4.1.)"""
+    (A match that needs clearance or citizenship still doesn't ping: should_ping().)"""
     return answer.page_kind == "ok" and answer.score >= threshold_for(answer.place, thresholds)
+
+
+def should_ping(answer: Answer, thresholds: Thresholds) -> bool:
+    """Whether a posting pings me: a match I'm allowed to apply to (PLAN.md 4.2). The
+    no-sponsorship flag doesn't stop a ping, because a TN visa often still works."""
+    return is_match(answer, thresholds) and not answer.clearance_or_citizenship
 
 
 def cost(usage: Usage, prices: Prices | None) -> float | None:

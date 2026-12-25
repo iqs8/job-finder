@@ -1,10 +1,11 @@
 """Commands for trying stages out by hand during development: simplify-test,
-fetch-test, score-test, score-check.
+fetch-test, score-test, score-check, discord-test.
 
 These aren't part of the pipeline: run() never calls them. They run a stage against
 live sites and print what came back, so you can see how it behaves before wiring it in.
-They never write to the DB or post to Discord. (score-test and score-check do call the real
-LLM, which costs a little: that's the point of a hand check.) __main__.py parses the
+They never write to the DB, and only discord-test posts to Discord, only in the test forum.
+(score-test, score-check and discord-test do call the real LLM, which costs a little: that's
+the point of a hand check.) __main__.py parses the
 arguments and calls them here, which keeps __main__.py down to the real commands.
 """
 
@@ -13,14 +14,14 @@ import textwrap
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
 
-from jobfinder import config, db, get_posting_text, score, simplify
+from jobfinder import config, db, discord, get_posting_text, score, simplify
 from jobfinder.config import Prices
 from jobfinder.models import Posting
 
@@ -171,12 +172,12 @@ def fetch_test(urls_file: Path | None, from_db: int | None, use_browser: bool) -
     tried = [r for r in results if not r.plain_skipped]
     not_enough = sum(not r.plain.enough for r in tried)
     methods = Counter("retry" if r.retry_later else r.method for r in results)
-    sources = Counter(r.source for r in results if r.method != "failed")
+    sources = Counter(r.source for r in results if r.method not in ("failed", "closed"))
     print(f"\nplain download not enough: {not_enough} of {len(tried)} tried"
           f" ({len(results) - len(tried)} skipped straight to the browser)")
     print(f"description read from: json-ld {sources['json-ld']}, trafilatura {sources['trafilatura']}")
     print(f"total time: {sum(seconds):.0f} s, average {sum(seconds) / max(len(seconds), 1):.1f} s per URL")
-    print("by method: " + ", ".join(f"{m} {methods[m]}" for m in ("plain", "playwright", "failed"))
+    print("by method: " + ", ".join(f"{m} {methods[m]}" for m in ("plain", "playwright", "failed", "closed"))
           + f" (and {methods['retry']} site down for now, would retry next run)")
     print(f"HTML and text saved in {FETCH_TEST_DIR}/. Nothing written to the DB.")
     log.info("fetch-test methods: %s", dict(methods))
@@ -390,17 +391,18 @@ def score_test(files: list[Path], from_db: int | None, urls: list[str] | None = 
             _print_input(item)
             if item.text is None:  # get the description now, like the pipeline
                 try:
-                    text, method = get_posting_text.fetch(item.posting)
+                    fetched = get_posting_text.fetch(item.posting)
                 except get_posting_text.SiteUnavailable as e:
                     item.problem = f"site down for now: {e}"
                     _print_output(item, settings)
                     continue
-                item.text, item.text_from = text, f"fetched live ({method})"
+                item.text, item.text_from = fetched.text, f"fetched live ({fetched.method})"
                 saved = SCORE_TEST_RUN_DIR / f"{i:02}-{urlsplit(item.posting.normalized_url).hostname}.txt"
-                saved.write_text(f"{item.posting.normalized_url}\n\n{text}")
-                if method == "failed":
+                saved.write_text(f"{item.posting.normalized_url}\n\n{fetched.text}")
+                if fetched.method in ("failed", "closed"):
                     _print_description(item)
-                    item.problem = f"no usable description ({len(text):,} chars); would go to \"couldn't fetch posting\""
+                    item.problem = ("the page says the job is closed; would be posted nowhere" if fetched.method == "closed"
+                                    else f"no usable description; would go to \"needs a look\" ({fetched.reason})")
                     _print_output(item, settings)
                     continue
             _print_description(item)
@@ -460,8 +462,8 @@ def _read_check_items(folder: Path) -> list[_CheckItem]:
 
 def _would_ping(answers: list[score.Answer], thresholds: config.Thresholds) -> str:
     """yes, no, or "2 of 3" if the runs disagree. A match pings unless it needs
-    clearance or citizenship (PLAN.md 4.1)."""
-    pings = sum(score.is_match(a, thresholds) and not a.clearance_or_citizenship for a in answers)
+    clearance or citizenship (PLAN.md 4.2)."""
+    pings = sum(score.should_ping(a, thresholds) for a in answers)
     return "no" if pings == 0 else "yes" if pings == len(answers) else f"{pings} of {len(answers)}"
 
 
@@ -546,3 +548,95 @@ def score_check(runs: int) -> None:
         print(f"Not scored: {problem}")
     print(f"\nTotal {_cost_text(total, settings.prices)}")
     print("Nothing saved, nothing posted.")
+
+
+def _discord_test_items(files: list[Path]) -> list[tuple[Posting, str, str]]:
+    """(posting, saved text, my guess) for discord-test: all of score-check's postings, or
+    only the given files. A file from score-check's list keeps its company, title and
+    guess; any other saved text is looked up in the DB, like in score-test."""
+    listed = {}
+    if not files or (SCORE_CHECK_DIR / "expected.yaml").is_file():
+        listed = {item.posting.normalized_url: item for item in _read_check_items(SCORE_CHECK_DIR)}
+    if not files:
+        return [(item.posting, item.text, item.guess) for item in listed.values()]
+    items = []
+    db.open_db(dry_run=True)  # read only
+    try:
+        for path in files:
+            link = path.read_text().partition("\n")[0].strip()
+            if link in listed:
+                item = listed[link]
+                items.append((item.posting, item.text, item.guess))
+            else:
+                saved = _read_saved_text(path)
+                items.append((saved.posting, saved.text or "", "-"))
+    finally:
+        db.close()
+    return items
+
+
+def discord_test(files: list[Path], dry_run: bool, previews: bool) -> None:
+    """Scores saved postings with the real LLM and posts them to the test forum, to check
+    the scores, tags, pings and look of the posts together.
+
+    Command: `jobfinder discord-test` (Step 4) for score-check's 16 postings, or
+    `jobfinder discord-test FILE...` for these saved texts (first line the link, then the
+    text), e.g. data/score-test/gruve-outer-page.txt. Each is scored once.
+    With --previews, posts show Discord's preview box under the link. With --dry-run it
+    still scores (which costs a little), but prints each post instead of sending it, and
+    doesn't need Discord to be set up.
+    Prints: each posting's score next to my guess and where a real run would post it;
+    then how many were posted and the cost.
+    Saves nothing to the DB. Matches really ping me. Running it again posts everything
+    again: delete old test threads by hand.
+    """
+    try:
+        settings = config.load()
+        items = _discord_test_items(files)
+        target = None if dry_run else config.load_discord()
+        tag_ids = discord.load_tag_ids(target.test_forum) if target else {}
+    except (config.ConfigError, discord.DiscordSetupBroken) as e:
+        print(f"Settings problem: {e}")
+        return
+    except FileNotFoundError as e:
+        print(f"{e.filename} not found.")
+        return
+
+    where = "Dry run: nothing is posted." if dry_run else "Posting to the test forum."
+    print(f"Scoring {len(items)} saved posting{'s' if len(items) != 1 else ''}. Model {settings.model}. {where}")
+    client = score.make_client(settings)
+    total = score.Usage()
+    posted = 0
+    try:
+        for posting, text, guess in items:
+            print(f"\n{posting.company} – {posting.title}")
+            try:
+                result = score.score(posting, text, settings, client)
+            except score.BadAnswer as e:
+                total.add(e.usage)
+                print(f"  not scored: {e}")
+                continue
+            total.add(result.usage)
+            # "plain" because the texts are saved copies: nothing is fetched here.
+            fetched = get_posting_text.Fetched(text, "plain")
+            post = discord.scored_post(posting, fetched, result.answer, settings.thresholds)
+            print(f"  score {result.answer.score}, my guess: {guess}. Would go to: {post.forum if post else 'nowhere (closed)'}")
+            if post is None:
+                continue
+            post = replace(post, content=f"*Test. A real run would post this in: {post.forum}*\n{post.content}")
+            if target is None:
+                print(discord.describe(post))
+                continue
+            try:
+                discord.send(post, target.test_forum, tag_ids, target, previews)
+            except discord.BadPost as e:
+                print(f"  not posted: {e}")
+                continue
+            posted += 1
+    except (score.ApiUnavailable, score.SetupBroken) as e:
+        total.add(e.usage)
+        print(f"\nLLM problem, stopping: {e}")
+    except (discord.DiscordUnavailable, discord.DiscordSetupBroken) as e:
+        print(f"\nDiscord problem, stopping: {e}")
+    print(f"\nPosted {posted} of {len(items)} to the test forum. Total {_cost_text(total, settings.prices)}")
+    print("Nothing saved to the DB.")

@@ -10,14 +10,17 @@ description from it in two ways, best first:
 If neither gives enough text (usually a page built with JavaScript), it loads the page
 in a real browser with no window (Chromium, driven by Playwright) and reads the
 finished page the same two ways.
-It returns the text and how it got it (fetch_method). The text is never stored: the
-caller passes it straight to scoring.
+It returns a Fetched: the text, how it got it (fetch_method), and if there's no
+description, the reason why. The text is never stored: the caller passes it straight
+to scoring.
 
 What can go wrong, and what fetch() does:
 
 - The page is blocked or gone (403, 404, 410, a CAPTCHA, too little text even in the
-  browser): fetch_method "failed". Not scored; it goes to the "couldn't fetch posting"
-  channel (PLAN.md Steps 3 and 4).
+  browser): fetch_method "failed". Not scored; it goes to the "needs a look" forum
+  with the reason (PLAN.md 4.1).
+- Workday says the job's page doesn't exist: fetch_method "closed". Not scored, and
+  posted nowhere (PLAN.md 4.1).
 - The site is down for now (5xx, 429, a timeout, a connection error or DNS blip):
   raises SiteUnavailable. The posting
   is left alone and the next run tries again (PLAN.md Step 5, "a service is down").
@@ -51,7 +54,7 @@ from jobfinder.models import Posting
 
 log = logging.getLogger(__name__)
 
-FetchMethod = Literal["plain", "playwright", "failed"]
+FetchMethod = Literal["plain", "playwright", "failed", "closed"]
 
 
 class SiteUnavailable(Exception):
@@ -120,6 +123,14 @@ DESCRIPTION_SELECTORS = {
 }
 
 
+# What a page says when its job is closed, by host. Only on these hosts, and only this
+# exact sentence, so a real job that just failed to load still reaches "needs a look".
+# The "." in "doesn.t" is there because sites write the apostrophe in different ways.
+CLOSED_SENTENCES = {
+    ".myworkdayjobs.com": re.compile(r"The page you are looking for doesn.t exist", re.I),  # Workday
+}
+
+
 # Hosts whose JSON-LD description is often incomplete: read the page text
 # (trafilatura) first there, and JSON-LD only if that's not enough.
 PAGE_TEXT_FIRST_HOSTS = (
@@ -179,6 +190,12 @@ def _description_selector(url: str) -> str | None:
     return next((sel for suffix, sel in DESCRIPTION_SELECTORS.items() if host.endswith(suffix)), None)
 
 
+def _says_closed(url: str, text: str) -> bool:
+    """Whether the page's text says the job is closed (CLOSED_SENTENCES)."""
+    host = _host(url)
+    return any(host.endswith(suffix) and sentence.search(text) for suffix, sentence in CLOSED_SENTENCES.items())
+
+
 @dataclass
 class Reading:
     """The description read from one page's HTML."""
@@ -188,10 +205,19 @@ class Reading:
     enough: bool = False  # long enough to stop here
 
 
+@dataclass(frozen=True)
+class Fetched:
+    """What fetch() returns for one posting."""
+
+    text: str
+    method: FetchMethod
+    reason: str = ""  # only when "failed": why, e.g. "plain download: HTTP 403; browser: 171 characters of text"
+
+
 @dataclass
 class PageResult:
-    """Everything one fetch found out. fetch() only returns text and method;
-    fetch-test uses the rest to show what happened."""
+    """Everything one fetch found out. fetch() only returns the text, the method and
+    the reason; fetch-test uses the rest to show what happened."""
 
     url: str  # the page actually fetched (after posting_page_url)
     text: str  # the best text found
@@ -583,6 +609,11 @@ def fetch_url(url: str, use_browser: bool = True) -> PageResult:
                 raise BrowserUnavailable(f"browser crashed: {str(err).splitlines()[0]}") from err
             r.rendered_error = f"{type(err).__name__}: {str(err).splitlines()[0]}"
             browser_temporary = _browser_error_is_temporary(err)
+        # Checked before the length: with a long cookie notice, a closed page can be
+        # long enough to look like a description (Omnicom).
+        if _says_closed(page_url, r.rendered.text):
+            r.text, r.source, r.method = r.rendered.text, r.rendered.source, "closed"
+            return r
         if r.rendered.enough:
             r.text, r.source, r.method = r.rendered.text, r.rendered.source, "playwright"
             return r
@@ -601,19 +632,31 @@ def fetch_url(url: str, use_browser: bool = True) -> PageResult:
     return r
 
 
-def fetch(posting: Posting) -> tuple[str, FetchMethod]:
-    """Get one posting's description text and how it was fetched.
+def _failure_reason(r: PageResult) -> str:
+    """Why there's no description, for the "needs a look" post: what the plain download
+    gave, then the browser, e.g. "plain download: HTTP 403; browser: 171 characters of text"."""
+    parts = []
+    if not r.plain_skipped:
+        parts.append(f"plain download: {r.plain_error or f'{len(r.plain.text)} characters of text'}")
+    if r.rendered_error:
+        parts.append(f"browser: {r.rendered_error}")
+    elif r.rendered_html is not None:
+        # Only mention the status when it's an error: "HTTP 200" explains nothing.
+        status = f"HTTP {r.rendered_status}, " if r.rendered_status and r.rendered_status >= 400 else ""
+        parts.append(f"browser: {status}{len(r.rendered.text)} characters of text")
+    return "; ".join(parts)
+
+
+def fetch(posting: Posting) -> Fetched:
+    """Get one posting's description text, how it was fetched, and if it couldn't be,
+    why.
 
     Raises SiteUnavailable if the site is down for now (try again next run), and
     BrowserUnavailable if the browser is broken (stop the run)."""
     r = fetch_url(posting.normalized_url)
     if r.retry_later:
         raise SiteUnavailable(f"{posting.company} – {posting.title}: {r.retry_later}")
-    if r.method == "failed":
-        log.info(
-            "no usable description (%d chars) for %s – %s: plain %s, browser %s",
-            len(r.text), posting.company, posting.title,
-            r.plain_error or f"{len(r.plain.text)} chars",
-            r.rendered_error or f"{len(r.rendered.text)} chars",
-        )
-    return r.text, r.method
+    reason = _failure_reason(r) if r.method == "failed" else ""
+    if reason:
+        log.info("no usable description for %s – %s: %s", posting.company, posting.title, reason)
+    return Fetched(r.text, r.method, reason)

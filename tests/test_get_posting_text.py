@@ -261,6 +261,27 @@ def test_browser_gets_captcha_means_failed(monkeypatch: pytest.MonkeyPatch) -> N
     assert r.method == "failed" and r.retry_later is None
 
 
+def test_failed_fetch_says_why(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reason goes in the "needs a look" post."""
+    _browser_page(monkeypatch, ("<html><body><p>Let's confirm you are human.</p></body></html>", [], 403))
+    posting = get_posting_text.Posting(source="simplify", company="Co", title="Dev", normalized_url="https://example.com/job/1")
+    fetched = get_posting_text.fetch(posting)
+    assert fetched.method == "failed"
+    assert fetched.reason.startswith("plain download: HTTP 403; browser: HTTP 403, ")
+
+
+@pytest.mark.parametrize("filler", ["", "This website uses only strictly necessary cookies. " * 40])
+def test_closed_workday_page(monkeypatch: pytest.MonkeyPatch, filler: str) -> None:
+    """Short, or long enough to look like a description: closed either way."""
+    page = f"<html><body><main><p>{filler}</p><p>The page you are looking for doesn’t exist.</p></main></body></html>"
+    _browser_page(monkeypatch, (page, [], 200))
+    assert get_posting_text.fetch_url("https://co.wd5.myworkdayjobs.com/job/1").method == "closed"
+    # The same words on another site, or a Workday page without them, aren't "closed".
+    assert get_posting_text.fetch_url("https://example.com/job/1").method != "closed"
+    _browser_page(monkeypatch, ("<html><body><p>Loading</p></body></html>", [], 200))
+    assert get_posting_text.fetch_url("https://co.wd5.myworkdayjobs.com/job/1").method == "failed"
+
+
 # ---------- Which links skip the plain download / which embedded windows count ----------
 
 

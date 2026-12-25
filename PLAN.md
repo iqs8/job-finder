@@ -8,7 +8,7 @@ jobfinder finds new-grad software jobs for me and tells me which ones are worth 
 2. **Save the new ones.** Save each posting's link, company, title, location and date in a database, so each posting is only handled once.
 3. **Get the job text.** Open each new posting's link and pull out the job description.
 4. **Score it.** Ask an LLM to compare the description with my resume and what I'm looking for, and give a score from 0 to 100 for how well I fit.
-5. **Send it to Discord.** Post every scored job to a Discord forum. Only jobs that score high enough ping me.
+5. **Send it to Discord.** Post every scored job to a Discord forum. Only jobs that score high enough ping me, plus the few I have to check myself.
 
 ## How a run works
 
@@ -72,7 +72,7 @@ jobfinder/
 - **`config.py`** (Steps 3, 4): loads your settings from `config.yaml` (where your resume and preferences are, the model, the score thresholds, the Discord forums) and your secrets from `.env` (API key, Discord bot token), so other files can use them. It loads and checks them once, at the start of a run, so a missing file or key stops the run straight away with a clear message.
 - **`score.py`** (Step 3): sends one posting plus your resume and preferences to the LLM. It gets back a score from 0 to 100, a short reason (2–3 sentences at most), and flags like "needs US citizenship".
 - **`prompt.md`** (Step 3): the instructions we give the LLM, as plain text. `score.py` reads this file. It's kept separate so the wording is easy to edit while tuning.
-- **`discord.py`** (Step 4): posts each scored job to your Discord forum with tags (`canada`, `90+`, `no sponsorship`…), and pings you only for matches. It also creates those tags in the first place.
+- **`discord.py`** (Step 4): posts each scored job to your Discord forum with tags (`canada`, `90+`, `no sponsorship`…), and pings you for matches and for postings you have to check yourself. It also creates those tags in the first place.
 
 **Everything else:**
 
@@ -196,7 +196,7 @@ The fields:
 | `company`, `title` | yes | |
 | `normalized_url` | yes | the job's link, cleaned up (below). Two postings with the same link are the same job. |
 | `location` | no | Simplify's list of places, joined with `; ` |
-| `date_posted` | no | when the company posted it, always in UTC (one world time, so dates from different places compare correctly). Saved in the DB as `YYYY-MM-DD HH:MM`. Sources that only give a day use midnight. |
+| `date_posted` | no | the date in Simplify's entry: usually when the company posted it, sometimes later (see "What the database remembers"). Always in UTC (one world time, so dates from different places compare correctly). Saved in the DB as `YYYY-MM-DD HH:MM`. Sources that only give a day use midnight. |
 | `category` | no | Simplify's label, like "Software". Used to skip some, never saved. |
 
 Entries Simplify marks closed or hidden are skipped here, so they never reach the database. So are categories we've chosen to skip: Quant, Product and Hardware. Software and AI/ML/Data are kept, and the LLM scores them (AI/ML/Data includes data-engineering jobs).
@@ -216,7 +216,7 @@ Entries Simplify marks closed or hidden are skipped here, so they never reach th
 For each posting: its details (the `Posting` fields), and later whether it's been sent to Discord, its score, and how many times it failed. It never stores the description or the LLM's answer. All the columns are created at the start, so the table never has to be rebuilt.
 
 - **A posting is new if its link isn't in the database.** Never by date.
-- **One date: when the company posted the job.** A posting Simplify adds more than a week late is outside the 7-day window, so it's skipped on purpose.
+- **One date: the one in Simplify's entry for the job.** It's usually the day the company posted it, and sometimes later (likely when Simplify added it). `collect` saves it in our database, and the Discord post shows it as "Posted". We don't save when we first saw a job ourselves. A posting Simplify adds more than a week late is outside the 7-day window, so it's skipped on purpose.
 - **First run** (empty database): save every posting in the piece. The 7-day window keeps the old ones from being handled.
 
 ### Built in two parts
@@ -461,12 +461,12 @@ Where a real posting goes:
 
 | Case | Forum | The post has | Ping? |
 |---|---|---|---|
-| Scored, a real description | **jobs** | score, reason, location, flags, source, link | only if it's a match |
-| Scored, but too little or not a job page | **needs a look** | company, title, link, how we fetched it, the LLM's reason, the first ~300 characters | no |
-| Couldn't get the description | **needs a look** | company, title, location, link, why it failed (e.g. "HTTP 403") | no |
+| Scored, a real description | **jobs** | score, reason, location, date posted, flags, source, link | only if it's a match |
+| Scored, but too little or not a job page | **needs a look** | company, title, link, date posted, how we fetched it, the LLM's reason, the first ~300 characters | yes |
+| Couldn't get the description | **needs a look** | company, title, location, date posted, link, why it failed (e.g. "HTTP 403") | yes |
 | Closed | nowhere | | |
 
-**Needs a look** is one forum, not two, because I do the same thing in both cases: open the link and see for myself. The program never pings me there. Instead I set that forum's notifications to "All Messages" in Discord. Some of it will be noise: iCIMS jobs always land there, because its CAPTCHA blocks us.
+**Needs a look** is one forum, not two, because I do the same thing in both cases: open the link and see for myself. Every post there pings me, the same way a match does (4.2), because the score can't tell me whether the job is worth it. Some of it will be noise: iCIMS jobs always land there, because its CAPTCHA blocks us.
 
 **Closed Workday jobs.** Workday shows "The page you are looking for doesn't exist." for a closed job. That page is usually too short to count as a description, so it would land in "needs a look". Step 2 is changed to spot that sentence on Workday pages and call the job closed. We go by the sentence, not just by the site being Workday, so a valid Workday job that fails to load still reaches me.
 
@@ -486,15 +486,26 @@ In the jobs forum, each thread's name shows the score, and the thread gets tags.
 
 **Combining them.** With the forum's tag matching set to "Match All", a post must have every tag I select. So `canada` + `90+` shows the best Canadian jobs, `canada` + `80s` the next best, and `toronto` + `80s` narrows it to one city. Each job has only one score tag, so seeing the 90s and the 80s of one country takes two looks.
 
+To turn it on in Discord: open the forum, click **Sort & View**, and choose **Match All**. Without it, picking `canada` + `90+` shows every post that has either tag.
+
 **Why these and no more.** Discord allows 5 tags on a thread. The most a job can get is exactly 5: a score, `canada`, a city, and both of the last two. So two things are left out:
 
 - **No "match" tag.** The score tags say more. "Match" only decides pings now (below).
 - **No tag for the source** (e.g. Simplify). It's written in the post instead.
 
-**Pings.** Only matches ping me: 80 or more in Canada, 83 or more elsewhere (3.5). Our code decides this, not the LLM. So a US job scoring 81 gets `80s` but doesn't ping. The last two tags affect pings differently:
+**Pings.** In the jobs forum, only matches ping me: 80 or more in Canada, 83 or more elsewhere (3.5). Our code decides this, not the LLM. So a US job scoring 81 gets `80s` but doesn't ping. The last two tags affect pings differently:
 
 - **clearance/citizen never pings**, whatever the score. I can't apply to these.
 - **no sponsorship still pings** if it's a match. Often the company only means the H-1B visa, and would still hire me on a TN (a US work visa for Canadians). Not always, so the tag tells me to check before applying.
+
+**How a ping reaches me: a message inside the post.** Every post in a forum is also a small chat, and its first message is the job itself. For a match, and for every "needs a look" post, the bot does two things:
+
+1. It creates the post, with no mention of me.
+2. It sends a short message inside that post that tags me, with the job's score and name.
+
+The second message is what gives me the red number. It makes Discord add me to the post; a tag in the first message doesn't, and only showed "1 NEW". Jobs in the jobs forum that aren't matches only get step 1.
+
+If step 2 fails, the job still counts as posted, so it isn't posted twice, and the failure is logged.
 
 ### 4.3 Posting
 
@@ -518,7 +529,9 @@ Once the post succeeds, save in the database that it was sent, when, and how its
 
 One rare case is left: if the program dies after posting but before saving, that job gets posted twice. That's better than the other order, which could lose a job.
 
-Until Step 5 counts failures, a posting that fails is logged and left for the next run. A bad API key, a bad bot token or a broken browser stops the run.
+Until Step 5 counts failures, a posting that fails is logged and left for the next run, and `process` moves on to the next one. This covers one job's website being down.
+
+`process` stops completely if Discord or the LLM is down, since every other posting would fail too. It also stops for a bad API key, a bad bot token or a broken browser. The postings it didn't get to stay waiting for the next run.
 
 ### 4.6 Trying it out: `discord-test`
 
@@ -526,20 +539,21 @@ A dev command, `jobfinder discord-test`, scores saved postings and posts them to
 
 - By default it uses the 16 postings from `score-check` (3.5), once each, and prints each score next to my guess. The same postings every time means I can check the scores and the posts together.
 - It can also take other saved texts, such as a closed page or one that isn't the job.
+- `--previews` shows Discord's preview box under each link, so I can compare posts with and without it. Real posts leave it out unless I decide otherwise.
 - Everything goes to the test forum, with a line saying which forum it would really go to. Matches ping me here too, so I can check that pings work.
 
 `process` and `discord-test` are built together, because they share almost all their code. We check `discord-test` first, then `process` on a few real postings.
 
 **Done when:**
 
-- [ ] `discord-setup` creates the tags, and running it again changes nothing.
-- [ ] `discord-test` posts show up as threads in the test forum with the right tags, and the scores are close to my guesses.
-- [ ] With "Match All", `canada` + `90+` shows only Canadian jobs scoring 90 or more, and `canada` + `80s` only those scoring 80 to 89.
-- [ ] A posting in several places is tagged for one place, by the order in 3.1 (e.g. SF + remote in Canada → `canada` and `toronto`).
-- [ ] Matches ping you and everything else doesn't.
+- [x] `discord-setup` creates the tags, and running it again changes nothing.
+- [x] `discord-test` posts show up as threads in the test forum with the right tags, and the scores are close to my guesses.
+- [x] With "Match All", `canada` + `90+` shows only Canadian jobs scoring 90 or more, and `canada` + `80s` only those scoring 80 to 89.
+- [x] A posting in several places is tagged for one place, by the order in 3.1 (e.g. SF + remote in Canada → `canada` and `toronto`).
+- [x] Matches and "needs a look" posts ping you, and everything else doesn't.
 - [ ] A high-scoring posting flagged clearance/citizen posts but doesn't ping, and one flagged only no sponsorship does ping.
-- [ ] A job that needs a Canadian clearance isn't tagged clearance/citizen.
-- [ ] `process` posts real postings to the jobs forum, and re-running it doesn't post duplicates.
+- [x] A job that needs a Canadian clearance isn't tagged clearance/citizen.
+- [x] `process` posts real postings to the jobs forum, and re-running it doesn't post duplicates.
 - [ ] A `not_a_job_page` posting and an iCIMS posting go to "needs a look", a closed one (including a closed Workday page) goes nowhere, and none of them go to the jobs forum.
 
 ## Step 5: Run on its own
@@ -557,7 +571,7 @@ If a posting fails partway, the run logs it, sorts the failure into one of these
 | Type | Examples | What happens |
 |---|---|---|
 | The posting itself is broken | its page crashes our code; the LLM gives a bad answer twice; Discord or the LLM rejects the request as invalid (`400`) | count a failed attempt. At 3 attempts, send one alert and skip it from then on |
-| A service is down | Discord, the LLM or the posting's site is unreachable, broken on its side (`5xx`), or says "slow down" (`429`) | don't count it; the next run tries again |
+| A service is down | Discord, the LLM or the posting's site is unreachable, broken on its side (`5xx`), or says "slow down" (`429`) | don't count it; the next run tries again. If it's Discord or the LLM, stop this run, because every other posting would fail too |
 | Our setup is broken | a bad API key or bot token (`401`/`403`); the browser can't start | don't count it (or every posting would use up its attempts within an hour). Stop the run, and send one alert, not one per run |
 
 These aren't failures, since they end with the posting marked sent or done: no description (Step 2), not really the job or the job closed (Step 3).
